@@ -6,16 +6,16 @@
     <description>Updates for Fork Calendar</description>
     <language>en</language>
     <item>
-      <title>Fork Calendar 0.16.38</title>
-      <link>https://github.com/cheewee2000/fork-calendar/releases/tag/v0.16.38</link>
-      <sparkle:version>139</sparkle:version>
-      <sparkle:shortVersionString>0.16.38</sparkle:shortVersionString>
+      <title>Fork Calendar 0.16.39</title>
+      <link>https://github.com/cheewee2000/fork-calendar/releases/tag/v0.16.39</link>
+      <sparkle:version>140</sparkle:version>
+      <sparkle:shortVersionString>0.16.39</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
-      <description><![CDATA[<p>iPhone Duo: the header's controls move into the side bar on the right, and the calendar runs to the top edge. No changes on the Mac.</p>]]></description>
+      <description><![CDATA[<p>Day and week view: tap +N or the arrow in the left margin to see every all-day event. All-day events that started on an earlier day now keep their title in view.</p>]]></description>
       <enclosure
-        url="https://github.com/cheewee2000/fork-calendar/releases/download/v0.16.38/Fork-Calendar-0.16.38.zip"
+        url="https://github.com/cheewee2000/fork-calendar/releases/download/v0.16.39/Fork-Calendar-0.16.39.zip"
         type="application/octet-stream"
-        sparkle:edSignature="hFE1yM+FIsDPl7Xp7sw3WS77SUwGi5sd8iED1lkpf6x8wfTPYBwav6a7OQcCRHxS7RuWg0oH5p2zzHfbyhAiCw==" length="3002015"/>
+        sparkle:edSignature="w0jBbH0vsliNkMhVC0eLb431HvUSIsYFODdJWK2IPnILU4+i9TUpHcCheJYsD9EaMABrS2cheUDHkgXjZsOFCQ==" length="3011044"/>
     </item>
   </channel>
 </rss>
