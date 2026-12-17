@@ -12,8 +12,31 @@ struct TimeGridView: View {
     @EnvironmentObject var settings: AppSettings
     let days: [Date]
 
+    #if os(iOS)
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    #endif
+
     private var gutterWidth: CGFloat { settings.gridGutterWidth }
     private var hourHeight: CGFloat { appState.hourHeight }
+
+    /// iPhone landscape: height is scarce, so the header squeezes down to
+    /// what it actually holds and the hours get the rest.
+    private var isShort: Bool {
+        #if os(iOS)
+        return verticalSizeClass == .compact
+        #else
+        return false
+        #endif
+    }
+
+    /// The week strip normally matches a month row exactly (the grid↔month
+    /// zoom hands off pixel for pixel), which is mostly empty space here.
+    /// When short it shrinks to the date line plus the all-day lanes in use;
+    /// it returns to full height for the duration of a zoom.
+    private func stripHeight(lanes: Int) -> CGFloat {
+        guard isShort, !appState.gridMonthOverlap else { return monthRowHeight }
+        return 26 + CGFloat(lanes) * 16 + (lanes > 0 ? 4 : 0)
+    }
     @State private var zoomBase: CGFloat?
     @State private var zoomAnchorHours: CGFloat?
     @State private var zoomAnchorY: CGFloat = 0
@@ -27,11 +50,14 @@ struct TimeGridView: View {
             let allStripBars = SpanLayout.bars(days: extDays, store: store, calendar: appState.calendar, stableLanes: true)
             let stripBars = allStripBars.filter { $0.lane < monthSpanLaneCap }
             let stripLanes = (stripBars.map(\.lane).max() ?? -1) + 1
+            let stripH = stripHeight(lanes: stripLanes)
 
             VStack(spacing: 0) {
                 // The strip's clipped content still hit-tests one page beyond
                 // its bounds, so everything in the gutter column sits above it
                 // (zIndex) to keep clicks from landing on invisible columns.
+                // Dropped when short: the date cells below already name the weekday.
+                if !isShort {
                 HStack(spacing: 0) {
                     Color.clear.frame(width: gutterWidth, height: 1)
                     PagedStrip(pan: appState.pan, pageWidth: pageWidth) {
@@ -60,7 +86,8 @@ struct TimeGridView: View {
                                 .font(CWT.mono(8))
                                 .foregroundStyle(CWT.inkFaint)
                                 .lineLimit(1)
-                                .frame(width: 42, alignment: .trailing)
+                                .minimumScaleFactor(0.6)
+                                .frame(width: AppSettings.secondaryZoneWidth, alignment: .trailing)
                         }
                         Spacer(minLength: 0)
                     }
@@ -70,6 +97,7 @@ struct TimeGridView: View {
                     .contentShape(Rectangle())
                 }
                 Divider()
+                }
                 // The shared week strip: the same MonthCell + MonthSpanBar
                 // the month view renders its rows with, so the dates and
                 // all-day events on both sides of a grid↔month zoom are
@@ -88,9 +116,10 @@ struct TimeGridView: View {
                         ZStack(alignment: .topLeading) {
                             HStack(spacing: 0) {
                                 ForEach(extDays, id: \.self) { day in
-                                    MonthCell(day: day, cellW: colWidth, rowH: monthRowHeight,
-                                              laneInset: CGFloat(stripLanes) * 16, showsTimedEvents: false)
-                                        .frame(width: colWidth, height: monthRowHeight)
+                                    MonthCell(day: day, cellW: colWidth, rowH: stripH,
+                                              laneInset: CGFloat(stripLanes) * 16, showsTimedEvents: false,
+                                              showsWeekday: true)
+                                        .frame(width: colWidth, height: stripH)
                                         .transition(.identity)
                                 }
                             }
@@ -102,7 +131,8 @@ struct TimeGridView: View {
                         .frame(width: pageWidth * 3, alignment: .topLeading)
                     }
                 }
-                .frame(height: monthRowHeight)
+                .frame(height: stripH)
+                .clipped()
                 .background(CWT.paper)
                 // The month sheet masks itself above this line while sliding
                 // over the hour grid, keeping this strip the only copy visible.
@@ -223,14 +253,14 @@ struct TimeGridView: View {
                                     .offset(y: -6)
                             }
                         }
-                        .frame(width: 42, alignment: .topTrailing)
+                        .frame(width: AppSettings.secondaryZoneWidth, alignment: .topTrailing)
                     }
                     Group {
                         if hour > 0 {
                             Text(hourLabel(hour, timeZone: nil))
                                 .font(CWT.mono(10))
                                 .foregroundStyle(CWT.inkSoft)
-                                .padding(.trailing, 8)
+                                .padding(.trailing, 5)
                                 .offset(y: -6)
                         }
                     }
@@ -272,13 +302,7 @@ struct TimeGridView: View {
 
     private func hourLabel(_ hour: Int, timeZone: TimeZone?) -> String {
         let date = Calendar.autoupdatingCurrent.date(bySettingHour: hour, minute: 0, second: 0, of: Date()) ?? Date()
-        if let timeZone {
-            let f = DateFormatter()
-            f.setLocalizedDateFormatFromTemplate("j")
-            f.timeZone = timeZone
-            return f.string(from: date)
-        }
-        return Fmt.hour.string(from: date)
+        return Fmt.compactHour(date, timeZone: timeZone)
     }
 }
 
@@ -336,7 +360,11 @@ struct DayColumn: View {
             // editor. Sits below the event blocks so their layers win touches.
             LongPressDrag(
                 onTap: { _ in
-                    if appState.panelContext != nil { appState.closePanel() }
+                    if appState.adjusting != nil {
+                        appState.adjusting = nil
+                    } else if appState.panelContext != nil {
+                        appState.closePanel()
+                    }
                 },
                 onBegan: { point in
                     draftStart = snap(point.y)
@@ -501,6 +529,7 @@ struct EventBlockView: View {
     @State private var resizeDelta: CGFloat = 0
     @State private var resizingTop = false
     @State private var isResizing = false
+    @State private var resizeTranslation: CGFloat = 0
 
     private var isEditable: Bool {
         item.event.canEdit
@@ -521,6 +550,7 @@ struct EventBlockView: View {
         let x = 2 + subWidth * CGFloat(item.column)
         let color = item.event.calendar?.displayColor ?? Color.accentColor
         let isSelected = appState.selectedKey == item.id
+        let isArmed = appState.adjustingKey == item.id
         let isPast = (item.event.endDate ?? Date()) < Date()
         let joinURL = MeetLink.url(for: item.event)
         let awaiting = item.event.needsMyResponse
@@ -569,7 +599,7 @@ struct EventBlockView: View {
         .padding(.vertical, 3)
         .frame(width: max(subWidth - 2, 12), height: height, alignment: .topLeading)
         .background(Rectangle().fill(color.opacity(
-            awaiting ? 0.07 : isSelected ? 0.28 : 0.16
+            awaiting ? 0.07 : isSelected || isArmed ? 0.28 : 0.16
         )))
         .overlay(alignment: .leading) {
             // One strip per calendar this event lives on; dashed = awaiting my RSVP.
@@ -582,10 +612,11 @@ struct EventBlockView: View {
             if awaiting {
                 Rectangle()
                     .strokeBorder(color, style: StrokeStyle(lineWidth: isSelected ? 1.8 : 1.2, dash: [4, 3]))
-            } else if isSelected {
+            } else if isSelected || isArmed {
                 Rectangle().strokeBorder(color, lineWidth: 1.5)
             }
         }
+        #if os(macOS)
         .overlay(alignment: .top) {
             if showsResizeHandles(isSelected: isSelected) {
                 resizeHandle(top: true)
@@ -596,15 +627,18 @@ struct EventBlockView: View {
                 resizeHandle(top: false)
             }
         }
-        .opacity((isDragging ? 0.7 : 1) * (isPast && !isSelected ? 0.55 : 1))
+        #endif
+        .opacity((isDragging ? 0.7 : 1) * (isPast && !isSelected && !isArmed ? 0.55 : 1))
         #if os(iOS)
         .overlay {
             LongPressDrag(
                 onTap: { _ in appState.select(item.event) },
                 onBegan: { _ in
-                    guard isEditable else { return }
+                    guard isEditable, !appState.availabilityMode else { return }
                     isDragging = true
                     moveTranslation = .zero
+                    // Stays armed after the finger lifts: handles + Delete bar.
+                    appState.adjusting = item.event
                 },
                 onMoved: { _, translation in
                     guard isEditable else { return }
@@ -622,6 +656,19 @@ struct EventBlockView: View {
                 }
             )
         }
+        // Above the move layer, so a touch on a handle resizes instead.
+        // Each handle only shows on the day segment that holds that edge.
+        .overlay(alignment: .top) {
+            if showsResizeHandles(isSelected: isSelected || isArmed), item.event.startDate >= dayStart {
+                touchHandle(top: true, color: color, blockHeight: height)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if showsResizeHandles(isSelected: isSelected || isArmed), item.event.endDate <= dayEnd {
+                touchHandle(top: false, color: color, blockHeight: height)
+            }
+        }
+        .zIndex(isArmed ? 1 : 0)
         #endif
         .offset(x: x + dragOffset.width, y: y + dragOffset.height)
         .onTapGesture { appState.select(item.event) }
@@ -734,22 +781,75 @@ struct EventBlockView: View {
                             isResizing = false
                             resizeDelta = 0
                         }
-                        let minutes = (Double(value.translation.height / hourHeight) * 60 / snapMinutes).rounded() * snapMinutes
-                        guard minutes != 0 else { return }
-                        let snapshot = EventSnapshot(item.event)
-                        if top {
-                            let newStart = item.event.startDate.addingTimeInterval(minutes * 60)
-                            guard newStart < item.event.endDate else { return }
-                            item.event.startDate = newStart
-                        } else {
-                            let newEnd = item.event.endDate.addingTimeInterval(minutes * 60)
-                            guard newEnd > item.event.startDate else { return }
-                            item.event.endDate = newEnd
-                        }
-                        appState.commitChange(to: item.event, snapshot: snapshot, isNew: false, store: store)
+                        commitResize(top: top, translation: value.translation.height)
                     }
             )
     }
+
+    private func commitResize(top: Bool, translation: CGFloat) {
+        let minutes = (Double(translation / hourHeight) * 60 / snapMinutes).rounded() * snapMinutes
+        guard minutes != 0 else { return }
+        let snapshot = EventSnapshot(item.event)
+        if top {
+            let newStart = item.event.startDate.addingTimeInterval(minutes * 60)
+            guard newStart < item.event.endDate else { return }
+            item.event.startDate = newStart
+        } else {
+            let newEnd = item.event.endDate.addingTimeInterval(minutes * 60)
+            guard newEnd > item.event.startDate else { return }
+            item.event.endDate = newEnd
+        }
+        appState.commitChange(to: item.event, snapshot: snapshot, isNew: false, store: store)
+    }
+
+    #if os(iOS)
+    /// Finger-sized start/end handle: a visible knob on the edge with a touch
+    /// strip that reaches 18pt outside the block and a little way inside it
+    /// (less on short blocks, so the middle still moves and opens the event).
+    private func touchHandle(top: Bool, color: Color, blockHeight: CGFloat) -> some View {
+        let outside: CGFloat = 18
+        let inside = min(12, blockHeight / 4)
+        return Color.clear
+            .frame(height: outside + inside)
+            .overlay(alignment: top ? .topTrailing : .bottomLeading) {
+                Rectangle().fill(CWT.paper)
+                    .overlay(Rectangle().strokeBorder(color, lineWidth: 1.5))
+                    .frame(width: 11, height: 11)
+                    .padding(.horizontal, 8)
+                    .padding(top ? .top : .bottom, outside - 5.5)
+            }
+            .overlay {
+                LongPressDrag(
+                    minimumPressDuration: 0,
+                    haptic: false,
+                    onBegan: { _ in
+                        isResizing = true
+                        resizingTop = top
+                        resizeTranslation = 0
+                        resizeDelta = 0
+                    },
+                    onMoved: { _, translation in
+                        resizeTranslation = translation.height
+                        let step = hourHeight * snapMinutes / 60
+                        let snapped = (translation.height / step).rounded() * step
+                        if snapped != resizeDelta { Haptics.tick() }
+                        resizeDelta = snapped
+                    },
+                    onEnded: { completed in
+                        let translation = resizeTranslation
+                        isResizing = false
+                        resizeDelta = 0
+                        resizeTranslation = 0
+                        guard completed else { return }
+                        commitResize(top: top, translation: translation)
+                        // The key includes the start time; keep the event armed.
+                        appState.adjusting = item.event
+                    }
+                )
+            }
+            .offset(y: top ? -outside : outside)
+    }
+    #endif
 
     /// Minute snap step for drags, finer as the hour scale zooms in.
     private var snapMinutes: Double {
@@ -786,6 +886,7 @@ struct EventBlockView: View {
         }
     }
 
+    #if os(macOS)
     private var moveDrag: some Gesture {
         // Global space: the block follows the preview offset, so a
         // local-space translation would feed back and jitter (see resize).
@@ -804,5 +905,6 @@ struct EventBlockView: View {
                 commitMove(value.translation)
             }
     }
+    #endif
 
 }

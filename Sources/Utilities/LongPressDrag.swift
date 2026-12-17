@@ -12,6 +12,9 @@ import UIKit
 /// while the host view itself is being offset by the drag preview.
 struct LongPressDrag: UIViewRepresentable {
     var onTap: ((CGPoint) -> Void)?
+    /// 0 claims the touch on contact (resize handles): the scroll pan never starts.
+    var minimumPressDuration: TimeInterval = 0.35
+    var haptic = true
     var onBegan: (CGPoint) -> Void = { _ in }
     var onMoved: (CGPoint, CGSize) -> Void = { _, _ in }
     var onEnded: (Bool) -> Void = { _ in }
@@ -20,7 +23,7 @@ struct LongPressDrag: UIViewRepresentable {
         let view = UIView()
         view.backgroundColor = .clear
         let press = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handlePress(_:)))
-        press.minimumPressDuration = 0.35
+        press.minimumPressDuration = minimumPressDuration
         view.addGestureRecognizer(press)
         if onTap != nil {
             let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap(_:)))
@@ -46,7 +49,7 @@ struct LongPressDrag: UIViewRepresentable {
             switch gesture.state {
             case .began:
                 startWindow = window
-                Haptics.tap()
+                if parent.haptic { Haptics.tap() }
                 parent.onBegan(local)
             case .changed:
                 parent.onMoved(local, CGSize(width: window.x - startWindow.x, height: window.y - startWindow.y))

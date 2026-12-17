@@ -54,6 +54,24 @@ enum Fmt {
         f.setLocalizedDateFormatFromTemplate("j")
         return f
     }()
+    /// Narrow hour label for the time gutter: "9a" / "12p" in 12-hour
+    /// locales, "09" / "13" in 24-hour ones.
+    static func compactHour(_ date: Date, timeZone: TimeZone? = nil) -> String {
+        let f = timeZone == nil ? hour : {
+            let f = DateFormatter()
+            f.setLocalizedDateFormatFromTemplate("j")
+            f.timeZone = timeZone
+            return f
+        }()
+        guard f.dateFormat.contains("a") else { return f.string(from: date) }
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = f.timeZone
+        let h = cal.component(.hour, from: date)
+        let h12 = h % 12 == 0 ? 12 : h % 12
+        let symbol: String? = h < 12 ? f.amSymbol : f.pmSymbol
+        let suffix = symbol?.first.map { String($0).lowercased() } ?? ""
+        return "\(h12)\(suffix)"
+    }
     static let dayNum: DateFormatter = {
         let f = DateFormatter()
         f.setLocalizedDateFormatFromTemplate("d")
@@ -87,6 +105,5 @@ enum Fmt {
     static func resetTimeZones() {
         for f in [monthYear, time, hour, dayNum, month, dateTime, weekdayShort] { f.timeZone = .current }
         interval.timeZone = .current
-        RRule.dayFormatter.timeZone = .current
     }
 }
