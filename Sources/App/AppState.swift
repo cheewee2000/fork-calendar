@@ -176,6 +176,13 @@ final class AppState {
     /// update cycle used to strip the transaction and snap the transition.
     var zoomTick = 0
 
+    /// Day/week grid: the all-day strip grown to show every lane.
+    private(set) var allDayExpanded = false
+    func toggleAllDay() {
+        allDayExpanded.toggle()
+        zoomTick += 1
+    }
+
     /// The day at the viewport's left edge as the user actually sees it:
     /// the anchor (or aligned first day) plus the fractional page held in
     /// the resting pan offset — a side-scroll can leave the strip parked
@@ -298,7 +305,10 @@ final class AppState {
             // at a fractional pan offset without touching gridAnchor, so the
             // anchor alone can't tell whether Sunday is at the left.
             var aligned = false
-            if case .week = viewMode, gridVisuallyAligned { aligned = true }
+            if case .week = viewMode, gridVisuallyAligned, !allDayExpanded { aligned = true }
+            // The strip must be a plain month row again before the handoff;
+            // it folds in the align phase.
+            allDayExpanded = false
             zoomSpec = ZoomSpec(direction: 0, anchorY: 0, scale: 1, kind: .gridMonth)
             // Pin the month's opening scroll to the week being viewed,
             // overriding any stale target (e.g. a "Today" pressed back in

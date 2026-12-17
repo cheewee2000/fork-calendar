@@ -160,14 +160,17 @@ struct MonthWeekRow: View {
 }
 
 /// "+N" markers in the day-number line for all-day events dropped past the
-/// lane cap, so a crowded day never hides events silently.
+/// lane cap, so a crowded day never hides events silently. The time grid
+/// makes them tappable (expands its all-day strip).
 struct SpanOverflowMarkers: View {
     let allBars: [SpanBar]
     let dayCount: Int
     let cellW: CGFloat
+    var laneCap = monthSpanLaneCap
+    var onTap: (() -> Void)?
 
     var body: some View {
-        let hidden = allBars.filter { $0.lane >= monthSpanLaneCap }
+        let hidden = allBars.filter { $0.lane >= laneCap }
         if !hidden.isEmpty {
             ForEach(0..<dayCount, id: \.self) { idx in
                 let n = hidden.filter { $0.startIndex <= idx && idx <= $0.endIndex }.count
@@ -175,8 +178,15 @@ struct SpanOverflowMarkers: View {
                     Text("+\(n)")
                         .font(CWT.mono(8))
                         .foregroundStyle(CWT.inkSoft)
-                        .frame(width: cellW - 8, alignment: .trailing)
-                        .offset(x: CGFloat(idx) * cellW + 4, y: 6)
+                        .padding(.top, 6)
+                        // The whole corner of the day-number line is the target.
+                        .frame(width: max(min(cellW - 8, 44), 0), height: 24, alignment: .topTrailing)
+                        .contentShape(Rectangle())
+                        .onTapGesture { onTap?() }
+                        .allowsHitTesting(onTap != nil)
+                        .accessibilityAddTraits(onTap != nil ? .isButton : [])
+                        .frame(width: max(cellW - 8, 0), alignment: .trailing)
+                        .offset(x: CGFloat(idx) * cellW + 4)
                 }
             }
         }

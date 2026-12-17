@@ -101,10 +101,17 @@ struct SpanBarView: View {
             .font(CWT.mono(compact ? 9 : 10))
             .lineLimit(1)
             .foregroundStyle(color)
+            // In the time grid's strip, a bar that began off the left edge
+            // keeps its title at the visible edge (it used to be a blank bar
+            // in day view). Elsewhere the title is never left of x = 4.
+            .visualEffect { title, proxy in
+                title.offset(x: max(0, 4 - proxy.frame(in: .named(PagedStripSpace.name)).minX))
+            }
             .padding(.leading, 3 + CalendarStrips.totalWidth(count: copies.count) + 3)
             .padding(.trailing, 6)
             .padding(.vertical, compact ? 0 : 2)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .clipped()
             .background(Rectangle().fill(color.opacity(
                 awaiting ? 0.06 : isSelected ? 0.32 : 0.18
             )))

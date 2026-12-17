@@ -28,8 +28,14 @@ struct TimeGridView: View {
             let colWidth = pageWidth / CGFloat(max(days.count, 1))
             let extDays = appState.visibleDays(pageOffset: -1, current: days) + days + appState.visibleDays(pageOffset: 1, current: days)
             let allStripBars = SpanLayout.bars(days: extDays, store: store, calendar: appState.calendar, stableLanes: true)
-            let stripBars = allStripBars.filter { $0.lane < monthSpanLaneCap }
+            // Collapsed, the strip is exactly a month row. Expanded, it grows to
+            // every all-day lane, stopping where the hours would be squeezed out
+            // (lanes past that still show as "+N").
+            let laneCap = appState.allDayExpanded
+                ? max(monthSpanLaneCap, Int((outer.size.height - 240) / 16)) : monthSpanLaneCap
+            let stripBars = allStripBars.filter { $0.lane < laneCap }
             let stripLanes = (stripBars.map(\.lane).max() ?? -1) + 1
+            let stripHeight = max(monthRowHeight, 28 + CGFloat(stripLanes) * 16)
 
             VStack(spacing: 0) {
                 // The strip's clipped content still hit-tests one page beyond
@@ -86,26 +92,42 @@ struct TimeGridView: View {
                     )
                     .frame(maxHeight: .infinity, alignment: .topLeading)
                     .contentShape(Rectangle())
+                    .overlay(alignment: .bottom) {
+                        if allStripBars.contains(where: { $0.lane >= monthSpanLaneCap }) {
+                            Button { appState.toggleAllDay() } label: {
+                                Image(systemName: appState.allDayExpanded ? "chevron.up" : "chevron.down")
+                                    .font(CWT.mono(10))
+                                    .foregroundStyle(CWT.ink)
+                                    .padding(.leading, 6)
+                                    .padding(.bottom, 8)
+                                    .frame(width: gutterWidth, height: 60, alignment: .bottomLeading)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(appState.allDayExpanded ? "Show fewer all-day events" : "Show all all-day events")
+                        }
+                    }
                     .zIndex(1)
                     PagedStrip(pan: appState.pan, pageWidth: pageWidth) {
                         ZStack(alignment: .topLeading) {
                             HStack(spacing: 0) {
                                 ForEach(extDays, id: \.self) { day in
-                                    MonthCell(day: day, cellW: colWidth, rowH: monthRowHeight,
+                                    MonthCell(day: day, cellW: colWidth, rowH: stripHeight,
                                               laneInset: CGFloat(stripLanes) * 16, showsTimedEvents: false)
-                                        .frame(width: colWidth, height: monthRowHeight)
+                                        .frame(width: colWidth, height: stripHeight)
                                         .transition(.identity)
                                 }
                             }
                             ForEach(stripBars) { bar in
-                                MonthSpanBar(bar: bar, cellW: colWidth, rowH: monthRowHeight, barsTop: 24)
+                                MonthSpanBar(bar: bar, cellW: colWidth, rowH: stripHeight, barsTop: 24)
                             }
-                            SpanOverflowMarkers(allBars: allStripBars, dayCount: extDays.count, cellW: colWidth)
+                            SpanOverflowMarkers(allBars: allStripBars, dayCount: extDays.count, cellW: colWidth,
+                                                laneCap: laneCap, onTap: appState.toggleAllDay)
                         }
                         .frame(width: pageWidth * 3, alignment: .topLeading)
                     }
                 }
-                .frame(height: monthRowHeight)
+                .frame(height: stripHeight)
                 .background(CWT.paper)
                 // The month view clips itself above this line while sliding
                 // over the hour grid, keeping this strip the only copy visible.
@@ -339,8 +361,12 @@ struct PagedStrip<Content: View>: View {
             .offset(x: -pageWidth + pan.offset)
             .frame(width: pageWidth, alignment: .leading)
             .clipped()
+            .coordinateSpace(name: PagedStripSpace.name)
     }
 }
+
+/// The visible page of a PagedStrip (x = 0 at its left edge).
+enum PagedStripSpace { static let name = "pagedStrip" }
 
 struct DayColumn: View {
     @EnvironmentObject var store: CalendarStore
