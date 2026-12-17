@@ -379,6 +379,10 @@ struct MonthCell: View {
     /// The time grid's week strip reuses this cell but shows timed events on
     /// the hour grid instead of as title chips.
     var showsTimedEvents = true
+    /// Week views show the weekday ("Mon") beside the date number.
+    var showsWeekday = false
+    /// Room kept at the end of the date line for a "+N" marker.
+    var dateLineInset: CGFloat = 0
 
     /// Highlighted while drag-creating an all-day span, or covered by a
     /// drag-created event still open (unsaved) in the details panel.
@@ -415,9 +419,24 @@ struct MonthCell: View {
                     .frame(height: 20)
                     .background { if isToday { Rectangle().fill(CWT.signalRed) } }
                     .foregroundStyle(isToday ? Color.white : Color.primary)
-                Spacer(minLength: 0)
+                    .fixedSize()
+                if showsWeekday {
+                    // "Fri", "F" or nothing: whatever a narrow column has
+                    // room for, so the date itself is never cut off.
+                    let weekday = cal.component(.weekday, from: day) - 1
+                    ViewThatFits(in: .horizontal) {
+                        Text(cal.shortWeekdaySymbols[weekday])
+                        Text(cal.veryShortWeekdaySymbols[weekday])
+                        Color.clear.frame(width: 0, height: 0)
+                    }
+                    .font(CWT.mono(10))
+                    .foregroundStyle(CWT.inkSoft)
+                    .lineLimit(1)
+                }
             }
             .padding(.leading, 3)
+            .padding(.trailing, dateLineInset)
+            .frame(maxWidth: .infinity, alignment: .leading)
             if laneInset > 0 {
                 Color.clear.frame(height: laneInset)
             }

@@ -592,6 +592,11 @@ final class AppState {
     @ObservationIgnored let paletteOpenChanges = CurrentValueSubject<Bool, Never>(false)
     let palette = PaletteModel()
 
+    /// iOS: the event armed by a long-press. It shows touch-sized start/end
+    /// handles on the grid and the Delete bar, without opening the editor.
+    var adjusting: CalEvent?
+    var adjustingKey: String? { adjusting.map(eventKey) }
+
     // Availability sharing
     var availabilityMode = false
     var availabilitySlots: [AvailabilitySlot] = []
@@ -835,6 +840,7 @@ final class AppState {
     }
 
     func select(_ event: CalEvent) {
+        adjusting = nil
         panelContext = EditorContext(event: event, isNew: false)
     }
 

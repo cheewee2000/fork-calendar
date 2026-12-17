@@ -65,7 +65,10 @@ struct RootView: View {
             #endif
         }
         .onChange(of: appState.currentDate) { fetchVisible() }
-        .onChange(of: appState.viewMode) { fetchVisible() }
+        .onChange(of: appState.viewMode) {
+            appState.adjusting = nil
+            fetchVisible()
+        }
         .onChange(of: store.accessState) { fetchVisible() }
         .onChange(of: store.events) { reresolveSelection() }
         .sheet(item: compactSheetBinding) { ctx in
@@ -86,6 +89,10 @@ struct RootView: View {
             if appState.availabilityMode {
                 AvailabilityBar()
                     .padding(.bottom, 16)
+            } else if let event = appState.adjusting {
+                AdjustBar(event: event)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 16)
             }
         }
         .overlay(alignment: .bottomTrailing) {
@@ -97,6 +104,8 @@ struct RootView: View {
                     .background(CWT.paper)
                     .overlay(Rectangle().strokeBorder(CWT.ink, lineWidth: 1))
                     .padding(14)
+                    // Clear of the armed event's Delete / Done bar.
+                    .padding(.bottom, appState.adjusting == nil ? 0 : 56)
                     .task {
                         try? await Task.sleep(nanoseconds: 4_000_000_000)
                         appState.toast = nil
@@ -175,6 +184,13 @@ struct RootView: View {
 
     /// After a store refresh, re-point the open panel at the refreshed event instance.
     private func reresolveSelection() {
+        // The armed event follows reloads; it disarms once it is gone (deleted,
+        // a cancelled series edit, or scrolled out of the fetched range).
+        if let armed = appState.adjusting {
+            let key = eventKey(armed)
+            let match = store.events.first(where: { eventKey($0) == key })
+            if match !== armed { appState.adjusting = match }
+        }
         guard let ctx = appState.panelContext, !ctx.isNew else { return }
         let key = eventKey(ctx.event)
         if let match = store.events.first(where: { eventKey($0) == key }), match !== ctx.event {
@@ -437,6 +453,9 @@ struct HeaderBar: View {
     private var todayButton: some View {
         Button("Today") { appState.goToToday() }
             .modifier(chrome)
+            // Never wraps: the month title gives way instead.
+            .lineLimit(1)
+            .fixedSize()
             .help("Today (T)")
     }
 
@@ -670,6 +689,34 @@ struct AvailabilityBar: View {
         .font(CWT.mono(11))
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
+        .background(CWT.paper)
+        .overlay(Rectangle().strokeBorder(CWT.ink, lineWidth: 1))
+    }
+}
+
+/// Shown while an event is armed by a long-press on the grid (iOS).
+struct AdjustBar: View {
+    @Environment(AppState.self) var appState
+    @EnvironmentObject var store: CalendarStore
+    let event: CalEvent
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Text(event.title ?? "Untitled")
+                .font(CWT.mono(12))
+                .lineLimit(1)
+            Spacer(minLength: 0)
+            Button(role: .destructive) {
+                appState.adjusting = nil
+                appState.requestDelete(event, store: store)
+            } label: {
+                Label("Delete", systemImage: "trash")
+            }
+            Button("Done") { appState.adjusting = nil }
+        }
+        .font(CWT.mono(12))
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
         .background(CWT.paper)
         .overlay(Rectangle().strokeBorder(CWT.ink, lineWidth: 1))
     }
