@@ -96,7 +96,13 @@ struct EventPanelView: View {
         _end = State(initialValue: context.event.endDate ?? Date().addingTimeInterval(3600))
         _timeZoneID = State(initialValue: context.event.timeZone ?? TimeZone.autoupdatingCurrent.identifier)
         _location = State(initialValue: context.event.location ?? "")
-        _notes = State(initialValue: context.event.notes ?? "")
+        let notes = context.event.notes ?? ""
+        _notes = State(initialValue: notes)
+        // Plain notes holding a link open readable, so the link can be
+        // tapped; HTML notes are rendered in .task (see there).
+        let linked = HTMLNotes.looksLikeHTML(notes) ? nil : Links.linkified(notes)
+        _renderedNotes = State(initialValue: linked)
+        _editingNotes = State(initialValue: linked == nil && !HTMLNotes.looksLikeHTML(notes))
         _urlString = State(initialValue: context.event.url?.absoluteString ?? "")
         _calendarID = State(initialValue: context.event.calendar?.calendarIdentifier ?? "")
         _recurrence = State(initialValue: RecurrenceChoice.from(context.event))
@@ -398,31 +404,29 @@ struct EventPanelView: View {
                                 .font(CWT.mono(12))
                                 .disabled(isReadOnly)
                             if let maps = mapsURL {
-                                Button {
-                                    openURL(maps)
-                                } label: {
-                                    Image(systemName: "arrow.up.right.square")
-                                        .font(CWT.mono(12))
-                                        .foregroundStyle(CWT.inkSoft)
-                                }
-                                .buttonStyle(.plain)
-                                .help("Open in Google Maps")
+                                openButton(maps, label: "Open in Maps")
                             }
                         }
                     }
 
                     row(icon: "link") {
-                        TextField("Add URL", text: $urlString)
-                            .textFieldStyle(.plain)
-                            .font(CWT.mono(12))
-                            .disabled(isReadOnly)
+                        HStack(spacing: 6) {
+                            TextField("Add URL", text: $urlString)
+                                .textFieldStyle(.plain)
+                                .font(CWT.mono(12))
+                                .disabled(isReadOnly)
+                            if let url = Links.first(in: urlString) {
+                                openButton(url, label: "Open link")
+                            }
+                        }
                     }
 
                     row(icon: "text.alignleft") {
                         VStack(alignment: .leading, spacing: 4) {
-                            if !editingNotes, HTMLNotes.looksLikeHTML(notes) {
+                            if !editingNotes {
                                 // Google descriptions are usually HTML; show
-                                // them formatted, with links tappable.
+                                // them formatted, with links tappable. Plain
+                                // notes holding a link show the same way.
                                 Text(renderedNotes ?? AttributedString())
                                     .font(CWT.mono(12))
                                     .textSelection(.enabled)
@@ -491,17 +495,19 @@ struct EventPanelView: View {
         // (WebKit), which re-entered SwiftUI mid-update and left the iPhone
         // sheet blank for every event with an HTML description.
         .task {
+            guard HTMLNotes.looksLikeHTML(notes) else { return }
             renderedNotes = HTMLNotes.render(notes)
             if renderedNotes == nil { editingNotes = true }
         }
     }
 
-    /// Google Maps search link for the location text. A location that is
-    /// itself a URL (e.g. a pasted meeting link) gets no maps link.
+    /// Where the location's button goes: a link pasted into the location
+    /// (a maps share link, a meeting link) opens as is; anything else is a
+    /// Google Maps search for the text.
     private var mapsURL: URL? {
         let trimmed = location.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        if trimmed.lowercased().hasPrefix("http://") || trimmed.lowercased().hasPrefix("https://") { return nil }
+        if let link = Links.first(in: trimmed) { return link }
         var comps = URLComponents(string: "https://www.google.com/maps/search/")!
         comps.queryItems = [
             URLQueryItem(name: "api", value: "1"),
@@ -547,6 +553,32 @@ struct EventPanelView: View {
             Label("Add conferencing", systemImage: "video")
                 .frame(maxWidth: .infinity)
         }
+    }
+
+    /// The arrow at the end of the location and URL rows. On iOS the touch
+    /// target is finger-sized and overhangs the row instead of growing it.
+    private func openButton(_ url: URL, label: String) -> some View {
+        Button {
+            openURL(url)
+        } label: {
+            Image(systemName: "arrow.up.right.square")
+                #if os(iOS)
+                .font(CWT.mono(15))
+                .foregroundStyle(CWT.ink)
+                .frame(width: 44, height: 32)
+                .contentShape(Rectangle())
+                #else
+                .font(CWT.mono(12))
+                .foregroundStyle(CWT.inkSoft)
+                #endif
+        }
+        .buttonStyle(.plain)
+        #if os(iOS)
+        .padding(.vertical, -7)
+        .padding(.trailing, -12)
+        #endif
+        .help(label)
+        .accessibilityLabel(label)
     }
 
     private func row(icon: String, @ViewBuilder content: () -> some View) -> some View {
@@ -817,7 +849,63 @@ enum HTMLNotes {
         while attr.characters.last?.isNewline == true {
             attr.characters.removeLast()
         }
+        // Addresses typed out in the text, not wrapped in <a>.
+        Links.link(&attr)
         return attr
+    }
+}
+
+/// Web addresses found in free text: a maps share link pasted into the
+/// location, the URL field or the notes.
+enum Links {
+    private static let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+
+    private static func matches(_ text: String) -> [(range: Range<String.Index>, url: URL)] {
+        guard let detector, text.contains(".") else { return [] }
+        return detector.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap { m in
+            guard let url = m.url, let range = Range(m.range, in: text),
+                  url.scheme == "http" || url.scheme == "https" else { return nil }
+            return (range, url)
+        }
+    }
+
+    /// The first web address in the text ("maps.app.goo.gl/x" counts).
+    static func first(in text: String) -> URL? { matches(text).first?.url }
+
+    /// Makes every bare address a link. Returns whether it found any.
+    @discardableResult
+    static func link(_ attr: inout AttributedString) -> Bool {
+        let text = String(attr.characters)
+        let found = matches(text)
+        for m in found {
+            let from = attr.index(attr.startIndex, offsetByCharacters: text.distance(from: text.startIndex, to: m.range.lowerBound))
+            let to = attr.index(from, offsetByCharacters: text.distance(from: m.range.lowerBound, to: m.range.upperBound))
+            guard attr[from..<to].link == nil else { continue }
+            attr[from..<to].link = m.url
+            attr[from..<to].foregroundColor = Color.accentColor
+            attr[from..<to].underlineStyle = .single
+        }
+        return !found.isEmpty
+    }
+
+    /// Plain notes with their addresses linked; nil when there are none.
+    static func linkified(_ text: String) -> AttributedString? {
+        var attr = AttributedString(text)
+        attr.font = CWT.mono(12)
+        attr.foregroundColor = CWT.ink
+        return link(&attr) ? attr : nil
+    }
+
+    /// Self-check (DEBUG "demo" hook).
+    static func demo() {
+        assert(first(in: "Blue Bottle Coffee, Shibuya") == nil)
+        assert(first(in: "Cafe https://maps.app.goo.gl/abc")?.absoluteString == "https://maps.app.goo.gl/abc")
+        assert(first(in: "maps.app.goo.gl/abc")?.host == "maps.app.goo.gl")
+        assert(first(in: "mail me@example.com") == nil)
+        assert(linkified("no links here") == nil)
+        let a = linkified("é 🍴 see https://a.co/x, then https://b.co/y.")!
+        assert(a.runs.compactMap(\.link).map(\.absoluteString) == ["https://a.co/x", "https://b.co/y"])
+        assert(String(a.characters[a.runs.first { $0.link != nil }!.range]) == "https://a.co/x")
     }
 }
 

@@ -555,7 +555,7 @@ final class AppState {
                     if key == "menu" { MenuBarView.toggle() }
                     #if DEBUG
                     // "demo" runs the describe box's and the mini grid's self-checks (stderr).
-                    if key == "demo" { EventAssistant.demo(); GridLayout.demo() }
+                    if key == "demo" { EventAssistant.demo(); GridLayout.demo(); Links.demo() }
                     #endif
                     if key.hasPrefix("type:") {
                         self.paletteOpen = true
