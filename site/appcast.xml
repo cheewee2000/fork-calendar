@@ -6,16 +6,16 @@
     <description>Updates for Fork Calendar</description>
     <language>en</language>
     <item>
-      <title>Fork Calendar 0.16.40</title>
-      <link>https://github.com/cheewee2000/fork-calendar/releases/tag/v0.16.40</link>
-      <sparkle:version>141</sparkle:version>
-      <sparkle:shortVersionString>0.16.40</sparkle:shortVersionString>
+      <title>Fork Calendar 0.16.41</title>
+      <link>https://github.com/cheewee2000/fork-calendar/releases/tag/v0.16.41</link>
+      <sparkle:version>142</sparkle:version>
+      <sparkle:shortVersionString>0.16.41</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
-      <description><![CDATA[<p>Narrower hour column with short labels (9a, 12p), and the weekday beside each date. On iPhone: touch and hold an event to drag its start or end, or delete it.</p>]]></description>
+      <description><![CDATA[<p>Links in an event open: map links pasted as the location, the URL field, and web addresses in the notes.</p>]]></description>
       <enclosure
-        url="https://github.com/cheewee2000/fork-calendar/releases/download/v0.16.40/Fork-Calendar-0.16.40.zip"
+        url="https://github.com/cheewee2000/fork-calendar/releases/download/v0.16.41/Fork-Calendar-0.16.41.zip"
         type="application/octet-stream"
-        sparkle:edSignature="E2UNltFhGGqZvhWs/vNo/ePy+QSgAQ15ZaxwfuGCXzW9V7H8ka0bxWm9sPmklL3GIcgMBUiGzlGsYvbNNIRrCA==" length="3031014"/>
+        sparkle:edSignature="PloptMRFJZ3MHJP+XUzZbT7ApSYfF+FebeX+XRh+QuZBADNWrlF3NsaYYzKQrP7twcZS0QJOo78Bngsq7/ZtDg==" length="3042490"/>
     </item>
   </channel>
 </rss>
