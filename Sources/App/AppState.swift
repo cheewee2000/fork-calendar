@@ -260,6 +260,9 @@ final class AppState {
         // overlap so a leftover layer never survives into the next mode.
         overlapGeneration += 1
         gridMonthOverlap = false
+        // A week→month slide cancelled by another grid key left the month
+        // covering the hours until M was pressed again.
+        if mode.zoomFamily != .month { monthCover = false }
         if mode.zoomFamily == viewMode.zoomFamily {
             // Same screen (time-grid day-count change): no view swap — the
             // grid animates its own columns in and out. When growing, pin the

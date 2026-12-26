@@ -39,6 +39,7 @@ struct ForkCalendarApp: App {
         #endif
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { store.syncIfDue() }
+            if phase == .background { store.engine.flush() }
         }
         .commands {
             CommandGroup(after: .newItem) {

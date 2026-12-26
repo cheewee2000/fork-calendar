@@ -129,7 +129,12 @@ enum KeyMonitor {
 
     private static func scheduleSettle(_ appState: AppState, delay: TimeInterval) {
         snapWork?.cancel()
-        let work = DispatchWorkItem { settlePan(appState) }
+        let work = DispatchWorkItem {
+            // No momentum followed the lift: the gesture is over. Left at
+            // .horizontal, isPanning stayed true until the next scroll.
+            capture = .idle
+            settlePan(appState)
+        }
         snapWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
@@ -170,7 +175,17 @@ enum KeyMonitor {
             }
         }
 
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        // Caps Lock is not a modifier here: with it on, no shortcut matched.
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting(.capsLock)
+
+        // ⌘⌫ / ⌘← / ⌘→ are menu shortcuts (Delete Event, Previous, Next), and
+        // the menu gets them before a text field does: deleting to the start
+        // of a line in an event's title deleted the event. While typing they
+        // go to the field instead.
+        if isTyping, flags.contains(.command), [51, 123, 124].contains(event.keyCode) {
+            NSApp.keyWindow?.firstResponder?.keyDown(with: event)
+            return true
+        }
 
         // ⌘Z / ⌘C / ⌘V → app undo / copy event / paste event, but only when
         // not editing text (then the Edit menu gets them as usual).

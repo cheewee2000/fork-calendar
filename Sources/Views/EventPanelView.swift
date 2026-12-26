@@ -83,6 +83,8 @@ struct EventPanelView: View {
     @State private var editingNotes = false
     @State private var renderedNotes: AttributedString?
     private let originalSnapshot: EventSnapshot?
+    /// What the fields were last filled from (see `reseed`).
+    @State private var seeded: EventSnapshot?
     @FocusState private var titleFocused: Bool
     @FocusState private var describeFocused: Bool
     @FocusState private var inviteFocused: Bool
@@ -111,6 +113,32 @@ struct EventPanelView: View {
         _repeatUntil = State(initialValue: until ?? Calendar.autoupdatingCurrent.date(byAdding: .month, value: 3, to: context.event.startDate ?? Date()) ?? Date())
         _repeatCount = State(initialValue: count ?? 10)
         originalSnapshot = context.isNew ? nil : EventSnapshot(context.event)
+        _seeded = State(initialValue: originalSnapshot)
+    }
+
+    /// A reload (a sync, or my own drag in the grid) swapped a fresh copy of
+    /// this event in under the open panel. Fields I haven't touched follow
+    /// it: they used to keep the old values, and Save wrote those back — a
+    /// resize made in the grid was reverted by saving a new title.
+    private func reseed() {
+        guard let old = seeded, let new = originalSnapshot else { return }
+        if title == old.title ?? "" { title = new.title ?? "" }
+        if isAllDay == old.isAllDay { isAllDay = new.isAllDay }
+        if start == old.start { start = new.start }
+        if end == old.end { end = new.end }
+        if location == old.location ?? "" { location = new.location ?? "" }
+        if urlString == old.url?.absoluteString ?? "" { urlString = new.url?.absoluteString ?? "" }
+        if calendarID == old.calendarID ?? "" { calendarID = new.calendarID ?? "" }
+        if notes == old.notes ?? "", notes != new.notes ?? "" {
+            notes = new.notes ?? ""
+            let text = notes
+            // Off this update: the HTML importer spins the run loop (see .task).
+            Task { @MainActor in
+                renderedNotes = HTMLNotes.looksLikeHTML(text) ? HTMLNotes.render(text) : Links.linkified(text)
+                editingNotes = renderedNotes == nil
+            }
+        }
+        seeded = new
     }
 
     // MARK: - Invite autocomplete
@@ -494,6 +522,7 @@ struct EventPanelView: View {
         // Never render inside body: the HTML importer spins the run loop
         // (WebKit), which re-entered SwiftUI mid-update and left the iPhone
         // sheet blank for every event with an HTML description.
+        .onChange(of: ObjectIdentifier(context.event)) { reseed() }
         .task {
             guard HTMLNotes.looksLikeHTML(notes) else { return }
             renderedNotes = HTMLNotes.render(notes)
@@ -761,7 +790,11 @@ struct EventPanelView: View {
         event.location = location.isEmpty ? nil : location
         event.notes = notes.isEmpty ? nil : notes
         event.url = urlString.isEmpty ? nil : URL(string: urlString)
-        let newRules = recurrence.rules.map {
+        // An unchanged choice keeps the event's own rule: the menu only knows
+        // "every week", and rebuilding from it turned "every Tue and Thu" or
+        // "every 3 weeks" into plain weekly when only the end date changed.
+        let baseRules = RecurrenceChoice.from(event) == recurrence ? event.recurrence ?? recurrence.rules : recurrence.rules
+        let newRules = baseRules.map {
             RRule.ending($0, onDay: repeatEnd == .onDate ? repeatUntil : nil,
                          count: repeatEnd == .after ? repeatCount : nil, allDay: event.isAllDay)
         }

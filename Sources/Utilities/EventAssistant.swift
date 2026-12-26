@@ -123,7 +123,9 @@ final class EventAssistant {
             guard let re = try? NSRegularExpression(pattern: #"(?i)(\b[a-z]+\.? +)?\b(\d{1,2}(?:st|nd|rd|th))\b(?! +(?:floor|street|st|ave|avenue|birthday|bday|anniversary|grade|annual)\b)"#) else { return all }
             for m in re.matches(in: all, range: NSRange(all.startIndex..., in: all)).reversed() {
                 let before = Range(m.range(at: 1), in: all).map { all[$0].lowercased().trimmingCharacters(in: .whitespaces) } ?? ""
-                guard before != "the", !["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"].contains(where: before.hasPrefix),
+                // Whole month words only: a prefix test took "Mark 20th" and
+                // "marketing 20th" for March, and the event landed on today.
+                guard before != "the", before.range(of: #"^(jan(uary)?|feb(ruary)?|mar(ch)?|apr(il)?|may|june?|july?|aug(ust)?|sep(t(ember)?)?|oct(ober)?|nov(ember)?|dec(ember)?)\.?$"#, options: .regularExpression) == nil,
                       let r = Range(m.range(at: 2), in: all) else { continue }
                 all.insert(contentsOf: "the ", at: r.lowerBound)
             }
@@ -191,18 +193,28 @@ final class EventAssistant {
             break
         }
         // "in 2 hours" is a start; any other "2 hours" / "45 min" is a length.
-        var work = lower.replacingOccurrences(of: "half an hour", with: "30 minutes")
-            .replacingOccurrences(of: #"\ban hour\b"#, with: "1 hour", options: .regularExpression)
+        func spelled(_ s: String) -> String {
+            s.replacingOccurrences(of: "half an hour", with: "30 minutes")
+                .replacingOccurrences(of: #"\ban hour\b"#, with: "1 hour", options: .regularExpression)
+        }
+        var work = spelled(lower)
         func seconds(_ g: [String]) -> Double { (Double(g[1]) ?? 0) * (g[2].hasPrefix("m") ? 60 : 3600) }
         var relative: Date?
-        if let g = groups(#"\bin (\d+(?:\.\d+)?) ?(minutes?|mins?|hours?|hrs?)\b"#, work).first {
+        let relativeRE = #"\bin (\d+(?:\.\d+)?) ?(minutes?|mins?|hours?|hrs?)\b"#
+        if let g = groups(relativeRE, work).first {
             // Rounded up to the next five minutes.
             relative = Date(timeIntervalSinceReferenceDate: ((now.timeIntervalSinceReferenceDate + seconds(g)) / 300).rounded(.up) * 300)
             work = work.replacingOccurrences(of: g[0], with: " ")
             extraCut += g[0].split(separator: " ").map(String.init)
         }
-        let lengths = groups(#"\b(\d+(?:\.\d+)?) ?(hours?|hrs?|h|minutes?|mins?|m)\b"#, work)
-        let typedLength = lengths.isEmpty ? nil : lengths.map(seconds).reduce(0, +)
+        let lengthRE = #"\b(\d+(?:\.\d+)?) ?(hours?|hrs?|h|minutes?|mins?|m)\b"#
+        let lengths = groups(lengthRE, work)
+        // The latest message that gives a length wins, like clock times and
+        // days: "for 1 hour" then "make it 2 hours" used to add up to three.
+        let latest = typed.reversed().lazy
+            .map { groups(lengthRE, spelled($0.lowercased()).replacingOccurrences(of: relativeRE, with: " ", options: .regularExpression)) }
+            .first { !$0.isEmpty } ?? []
+        let typedLength = latest.isEmpty ? nil : latest.map(seconds).reduce(0, +)
         extraCut += lengths.flatMap { $0[0].split(separator: " ").map(String.init) + [$0[0], "an", "hour", "half"] }
         // Zone: "<city> time" / "<name> time" in the text. (The detector
         // reads most of these itself — "7pm Tokyo time", "9am PST" — and its
@@ -283,6 +295,12 @@ final class EventAssistant {
             out.end = local.date(byAdding: .day, value: Int((main.match.duration / 86400).rounded()) + 1, to: start)
             return finish(out)
         }
+        // A bare "pm" / "am" answers "7 AM or PM?" wherever the hour was
+        // typed: "dinner at 7 friday" + "pm" never put the pm after the
+        // digit, so the same question came straight back.
+        let answer = typed.count > 1 ? typed.last.map { $0.lowercased().filter(\.isLetter) } : nil
+        let answered = (answer == "am" || answer == "pm") && !has(meridiem, all)
+        if answered, let h = wall.hour { wall.hour = h % 12 + (answer == "pm" ? 12 : 0) }
         let start = calendar(zone).date(from: wall) ?? mainDate
         out.start = start
         out.end = start.addingTimeInterval(main.match.duration > 0 ? main.match.duration : length)
@@ -291,7 +309,7 @@ final class EventAssistant {
         // the day, is asked about rather than guessed.
         if timed == nil {
             out.question = out.question ?? "What time? (or say “all day”)"
-        } else if !has(meridiem, all), let hour = wall.hour, hour % 12 != 0 {
+        } else if !answered, !has(meridiem, all), let hour = wall.hour, hour % 12 != 0 {
             // (12 with no AM/PM is taken as noon.)
             out.question = out.question ?? "\(hour % 12) AM or PM?"
         }
@@ -391,6 +409,14 @@ extension EventAssistant {
         let soon = resolve(Phrases(), typed: ["demo in 2 hours"], defaultMinutes: 60)
         assert(soon.question == nil && soon.title == "Demo" && soon.start! > Date().addingTimeInterval(7100))
         assert(resolve(Phrases(), typed: ["lunch 12/15 at 12:30"], defaultMinutes: 60).question == nil)
+        // A corrected length replaces the first; a bare "pm" answers the
+        // AM/PM question; a name that starts like a month is not a month.
+        let relen = resolve(Phrases(), typed: ["meeting tomorrow 3pm for 1 hour", "make it 2 hours"], defaultMinutes: 60)
+        assert(relen.end == relen.start!.addingTimeInterval(7200))
+        let pm = resolve(Phrases(title: "Dinner"), typed: ["dinner at 7 friday", "pm"], defaultMinutes: 60)
+        assert(pm.question == nil && Calendar.autoupdatingCurrent.component(.hour, from: pm.start!) == 19)
+        let mark = resolve(Phrases(), typed: ["lunch with Mark 20th 1pm"], defaultMinutes: 60)
+        assert(Calendar.autoupdatingCurrent.component(.day, from: mark.start!) == 20)
         assert(resolve(Phrases(), typed: ["sync monday 3pm zoom.us/j/9"], defaultMinutes: 60).url == "https://zoom.us/j/9")
         // A day and a time typed apart are one moment.
         let split = resolve(Phrases(title: "Coffee"), typed: ["coffee thursday", "10am at Blue Bottle"], defaultMinutes: 60)

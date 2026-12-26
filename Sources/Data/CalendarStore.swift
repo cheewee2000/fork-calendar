@@ -68,8 +68,17 @@ final class CalendarStore: ObservableObject {
     @Published var accessState: AccessState = .unknown
     @Published var calendars: [CalCalendar] = []
     @Published var events: [CalEvent] = []
-    @Published var isRefreshing = false
-    @Published var lastSync: Date?
+    /// Flips on every sync pass, so it lives outside `objectWillChange`: a
+    /// store publish re-renders every calendar view (~75 ms on a full
+    /// calendar), three times per pass. Only the views that read these
+    /// re-render now.
+    @Observable final class SyncStatus {
+        var isRefreshing = false
+        var lastSync: Date?
+    }
+    let status = SyncStatus()
+    var isRefreshing: Bool { status.isRefreshing }
+    var lastSync: Date? { status.lastSync }
     /// Network unreachable on the last sync attempt (sidebar pill).
     @Published var isOffline = false
     /// Offline writes waiting to reach Google.
@@ -81,14 +90,22 @@ final class CalendarStore: ObservableObject {
             UserDefaults.standard.set(Array(hiddenCalendarIDs), forKey: "hiddenCalendarIDs")
             dayIndexCache = nil
             publishWidgetData()
-            WidgetBridge.mirror(hiddenCalendarIDs: hiddenCalendarIDs)
         }
     }
 
     private var fetchedInterval: DateInterval?
     private var undoStack: [UndoAction] = []
     private var dayIndexCache: [Date: [CalEvent]]? {
-        didSet { if dayIndexCache == nil { spanCache = nil } }
+        didSet { if dayIndexCache == nil { spanCache = nil; stableLaneCache = nil } }
+    }
+    private var stableLaneCache: [String: Int]?
+    /// All-day lane per event key for the time grid's strip, built by
+    /// `SpanLayout` once per store change.
+    func stableLanes(_ build: () -> [String: Int]) -> [String: Int] {
+        if let cached = stableLaneCache { return cached }
+        let built = build()
+        stableLaneCache = built
+        return built
     }
     /// Filtered all-day/multi-day events, built once per store change: every
     /// week row (53 in year view) asks for its spans in the same render, and
@@ -99,11 +116,6 @@ final class CalendarStore: ObservableObject {
 
     init() {
         hiddenCalendarIDs = Set(UserDefaults.standard.stringArray(forKey: "hiddenCalendarIDs") ?? [])
-        WidgetBridge.mirror(
-            hiddenCalendarIDs: hiddenCalendarIDs,
-            calendarColors: AppSettings.shared.calendarColors,
-            showDeclined: AppSettings.shared.showDeclined
-        )
         engine.onChange = { [weak self] in self?.reload() }
         // A replayed offline insert traded its local id for the server's:
         // keep undo entries and any live (open-editor) event object valid.
@@ -112,21 +124,26 @@ final class CalendarStore: ObservableObject {
             self.findEvent(id: old)?.id = new
             self.remapUndo(from: old, to: new)
         }
+        // Deduplicated: the engine re-assigns these on every pass, and each
+        // assignment here would re-render every view observing the store.
         engine.$isOffline
+            .removeDuplicates()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] offline in self?.isOffline = offline }
             .store(in: &bag)
         engine.$pendingOps
+            .map(\.count)
+            .removeDuplicates()
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] ops in self?.pendingCount = ops.count }
+            .sink { [weak self] count in self?.pendingCount = count }
             .store(in: &bag)
         engine.$isSyncing
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] syncing in self?.isRefreshing = syncing }
+            .sink { [weak self] syncing in self?.status.isRefreshing = syncing }
             .store(in: &bag)
         engine.$lastSync
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] date in self?.lastSync = date }
+            .sink { [weak self] date in self?.status.lastSync = date }
             .store(in: &bag)
         engine.$lastError
             .receive(on: DispatchQueue.main)
@@ -152,6 +169,7 @@ final class CalendarStore: ObservableObject {
                 self?.dayIndexCache = nil
                 self?.objectWillChange.send()
                 self?.restartTimer()
+                self?.publishWidgetData() // calendar colors, show-declined
             }
             .store(in: &bag)
         accounts.$accounts
@@ -161,6 +179,11 @@ final class CalendarStore: ObservableObject {
             }
             .store(in: &bag)
         calendars = engine.calendars
+        #if os(macOS)
+        NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)
+            .sink { [weak self] _ in self?.engine.flush() }
+            .store(in: &bag)
+        #endif
     }
 
     // MARK: - Calendars
@@ -225,7 +248,10 @@ final class CalendarStore: ObservableObject {
         return sidebarRankCache?[calendarID] ?? .max
     }
 
-    func invalidateSidebarRank() { sidebarRankCache = nil }
+    func invalidateSidebarRank() {
+        sidebarRankCache = nil
+        stableLaneCache = nil // lanes are keyed by each merged group's top-ranked copy
+    }
 
     // MARK: - Lifecycle
 
@@ -496,7 +522,9 @@ final class CalendarStore: ObservableObject {
         #if os(iOS)
         let cal = Calendar.autoupdatingCurrent
         let start = cal.startOfDay(for: Date())
-        let end = cal.date(byAdding: .day, value: 3, to: start) ?? start
+        // Two weeks, not three days: the widget only has what the app last
+        // wrote, and went to "NO EVENTS" three days after the last open.
+        let end = cal.date(byAdding: .day, value: 14, to: start) ?? start
         var items: [WidgetItem] = []
         var lookup: [String: CalCalendar] = [:]
         for c in calendars { lookup[c.calendarIdentifier] = c }
@@ -550,6 +578,9 @@ final class CalendarStore: ObservableObject {
                 for (calKey, dict) in engine.records where calKey != rec.calendarKey {
                     for dup in dict.values where dup.id != rec.id
                         && dup.status != "cancelled"
+                        // Same event on another calendar, not a look-alike:
+                        // unrelated events sharing title and time were rewritten too.
+                        && dup.iCalUID != nil && dup.iCalUID == old.iCalUID
                         && dup.title == old.title && dup.start == old.start && dup.end == old.end {
                         var patched = dup
                         patched.title = rec.title
@@ -573,6 +604,10 @@ final class CalendarStore: ObservableObject {
 
     func deleteWithUndo(_ event: CalEvent, span: EditSpan, notify: Bool = true) {
         guard let cal = event.calendar else { return }
+        guard cal.allowsContentModifications else {
+            toast = "\(cal.title) is read-only"
+            return
+        }
         let snapshot = EventSnapshot(event)
         let key = cal.calendarIdentifier
         if span == .futureEvents, let masterID = event.recurringEventId {
@@ -718,6 +753,7 @@ final class CalendarStore: ObservableObject {
                 toast = "Offline — RSVP will send when you're back online"
                 return
             }
+            engine.dropSyncToken(forKey: key) // re-list restores the real answer
             toast = "RSVP failed — \(error.localizedDescription)"
         }
         await engine.resync(calendarKey: key)
@@ -949,6 +985,9 @@ final class CalendarStore: ObservableObject {
                     return
                 }
             } else {
+                // The local copy is already gone and the server's never
+                // changed, so only a full re-list brings it back.
+                engine.dropSyncToken(forKey: key)
                 toast = "Couldn't delete — \(error.localizedDescription)"
             }
         }
@@ -1055,7 +1094,7 @@ enum RRule {
             var parts = line.dropFirst(6).split(separator: ";").map(String.init)
                 .filter { !$0.hasPrefix("UNTIL=") && !$0.hasPrefix("COUNT=") }
             let until = allDay
-                ? dayFormatter.string(from: date.addingTimeInterval(-86400))
+                ? dayFormatter.string(from: Calendar.autoupdatingCurrent.date(byAdding: .day, value: -1, to: date) ?? date.addingTimeInterval(-86400))
                 : GoogleDates.rruleUTC.string(from: date.addingTimeInterval(-1))
             parts.append("UNTIL=\(until)")
             return "RRULE:" + parts.joined(separator: ";")

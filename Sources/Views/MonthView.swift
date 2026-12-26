@@ -29,9 +29,11 @@ struct MonthView: View {
 
     private var weeks: [Date] {
         let cal = appState.calendar
-        let today = Date()
-        guard let windowStart = cal.date(byAdding: .month, value: -12, to: today),
-              let windowEnd = cal.date(byAdding: .month, value: 24, to: today) else { return [] }
+        // Same span as the year view (this year −2 … +3), so a year row
+        // opened as a month is always in the list.
+        let year = cal.component(.year, from: Date())
+        guard let windowStart = cal.date(from: DateComponents(year: year - 2, month: 1, day: 1)),
+              let windowEnd = cal.date(from: DateComponents(year: year + 4, month: 1, day: 1)) else { return [] }
         var result: [Date] = []
         var day = cal.startOfWeek(for: windowStart)
         while day < windowEnd {
@@ -86,13 +88,17 @@ struct MonthView: View {
                 .onAppear { appState.monthScrollTarget = nil } // consumed at init
                 .onChange(of: appState.monthScrollTarget) {
                     guard let target = appState.monthScrollTarget else { return }
+                    // Clamped to the list: a week that isn't in it can't be
+                    // scrolled to, and every visible row rendered blank.
+                    var week = cal.startOfWeek(for: target)
+                    if let first = allWeeks.first, let last = allWeeks.last { week = min(max(week, first), last) }
                     if appState.viewMode == .month {
                         withAnimation(.linear(duration: 0.25)) {
-                            topWeek = cal.startOfWeek(for: target)
+                            topWeek = week
                         }
                     } else {
                         // Parked under a grid mode: follow silently.
-                        topWeek = cal.startOfWeek(for: target)
+                        topWeek = week
                     }
                     appState.monthScrollTarget = nil
                 }
@@ -224,6 +230,10 @@ struct MonthSpanBar: View {
     let cellW: CGFloat
     let rowH: CGFloat
     let barsTop: CGFloat
+    /// The time grid's week strip is one row: dragging down there must not
+    /// count as weeks (a bar pulled toward the hours moved 7 days).
+    var singleRow = false
+    private func rows(_ dy: CGFloat) -> CGFloat { singleRow ? 0 : (dy / rowH).rounded() }
 
     @State private var dragOffset: CGSize = .zero
     @State private var isDragging = false
@@ -292,12 +302,12 @@ struct MonthSpanBar: View {
     private func snappedOffset(_ translation: CGSize) -> CGSize {
         CGSize(
             width: (translation.width / cellW).rounded() * cellW,
-            height: (translation.height / rowH).rounded() * rowH
+            height: rows(translation.height) * rowH
         )
     }
 
     private func moveDelta(_ translation: CGSize) -> Int {
-        Int((translation.width / cellW).rounded()) + 7 * Int((translation.height / rowH).rounded())
+        Int((translation.width / cellW).rounded()) + 7 * Int(rows(translation.height))
     }
 
 
@@ -349,7 +359,7 @@ struct MonthSpanBar: View {
                             resizeCols = 0
                         }
                         let delta = Int((value.translation.width / cellW).rounded())
-                            + 7 * Int((value.translation.height / rowH).rounded())
+                            + 7 * Int(rows(value.translation.height))
                         guard delta != 0 else { return }
                         let cal = appState.calendar
                         let snapshot = EventSnapshot(bar.event)
@@ -383,6 +393,10 @@ struct MonthCell: View {
     var showsWeekday = false
     /// Room kept at the end of the date line for a "+N" marker.
     var dateLineInset: CGFloat = 0
+    /// The time grid's week strip is one row: dragging down there must not
+    /// count as weeks (a bar pulled toward the hours moved 7 days).
+    var singleRow = false
+    private func rows(_ dy: CGFloat) -> CGFloat { singleRow ? 0 : (dy / rowH).rounded() }
 
     /// Highlighted while drag-creating an all-day span, or covered by a
     /// drag-created event still open (unsaved) in the details panel.
@@ -507,7 +521,7 @@ struct MonthCell: View {
     private func updateDragRange(translation: CGSize) {
         let cal = appState.calendar
         let delta = Int((translation.width / cellW).rounded())
-            + 7 * Int((translation.height / rowH).rounded())
+            + 7 * Int(rows(translation.height))
         let anchor = cal.startOfDay(for: day)
         let target = cal.date(byAdding: .day, value: delta, to: anchor) ?? anchor
         appState.monthDragRange = min(anchor, target)...max(anchor, target)

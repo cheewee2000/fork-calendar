@@ -26,8 +26,12 @@ enum MeetLink {
         return hosts.contains { host == $0 || host.hasSuffix("." + $0) }
     }
 
+    /// One detector for the app: this runs in every event block's body, and
+    /// building one per call was a measurable part of each grid render.
+    private static let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+
     private static func firstMeetingURL(in text: String) -> URL? {
-        guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return nil }
+        guard let detector, text.contains(".") else { return nil }
         let matches = detector.matches(in: text, range: NSRange(text.startIndex..., in: text))
         return matches.compactMap(\.url).first(where: isMeetingURL)
     }

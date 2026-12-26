@@ -76,13 +76,18 @@ enum Fmt {
     }()
     /// Narrow hour label for the time gutter: "9a" / "12p" in 12-hour
     /// locales, "09" / "13" in 24-hour ones.
+    private static var zoneHour: [String: DateFormatter] = [:]
     static func compactHour(_ date: Date, timeZone: TimeZone? = nil) -> String {
-        let f = timeZone == nil ? hour : {
+        let f = timeZone.map { zone in
+            // Kept per zone: a secondary-zone gutter asked for 23 new
+            // formatters on every grid render.
+            if let cached = zoneHour[zone.identifier] { return cached }
             let f = DateFormatter()
             f.setLocalizedDateFormatFromTemplate("j")
-            f.timeZone = timeZone
+            f.timeZone = zone
+            zoneHour[zone.identifier] = f
             return f
-        }()
+        } ?? hour
         guard f.dateFormat.contains("a") else { return f.string(from: date) }
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = f.timeZone

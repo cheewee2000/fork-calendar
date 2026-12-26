@@ -91,9 +91,10 @@ private struct PaletteBody: View {
             Divider()
             footer
         }
-        .frame(width: 560)
+        .frame(maxWidth: 560) // was a fixed 560: it ran off both sides of an iPhone
         .background(CWT.paper)
         .overlay(Rectangle().strokeBorder(CWT.ink, lineWidth: 1))
+        .padding(.horizontal, 12)
         .padding(.top, 80)
     }
 

@@ -271,12 +271,12 @@ struct MiniMonthView: View {
                     .font(CWT.mono(10))
                 Spacer()
                 Button {
-                    appState.currentDate = cal.date(byAdding: .month, value: -1, to: appState.currentDate) ?? appState.currentDate
+                    appState.goTo(cal.date(byAdding: .month, value: -1, to: appState.currentDate) ?? appState.currentDate)
                 } label: {
                     Image(systemName: "chevron.left").font(CWT.mono(9))
                 }
                 Button {
-                    appState.currentDate = cal.date(byAdding: .month, value: 1, to: appState.currentDate) ?? appState.currentDate
+                    appState.goTo(cal.date(byAdding: .month, value: 1, to: appState.currentDate) ?? appState.currentDate)
                 } label: {
                     Image(systemName: "chevron.right").font(CWT.mono(9))
                 }
@@ -302,7 +302,9 @@ struct MiniMonthView: View {
                         }
                         .foregroundStyle(isToday ? CWT.signalRed : inMonth ? Color.primary : CWT.inkSoft.opacity(0.5))
                         .contentShape(Rectangle())
-                        .onTapGesture { appState.currentDate = day }
+                        // goTo, not a bare currentDate: an anchored grid (after
+                        // Today or a side-scroll) and the month view ignored it.
+                        .onTapGesture { appState.goTo(day) }
                 }
             }
         }

@@ -35,24 +35,28 @@ enum SpanLayout {
         let bySidebar: (CalEvent) -> Int = { store.sidebarRank($0.calendar?.calendarIdentifier) }
         let events = EventLayout.mergeDuplicates(store.spanningEvents(from: rangeStart, to: rangeEnd).sorted(by: byStart), rank: bySidebar)
 
-        var globalLanes: [String: Int] = [:]
-        if stableLanes {
-            // Greedy sweep in calendar-day ordinals over the full fetched set;
-            // an event's lane depends only on its neighbors, not the window.
+        // Greedy sweep in calendar-day ordinals over the full fetched set;
+        // an event's lane depends only on its neighbors, not the window.
+        // Kept by the store until its events change: the sweep used to run
+        // in every time-grid render (~30 ms a week-step on a full calendar).
+        let globalLanes: [String: Int] = !stableLanes ? [:] : store.stableLanes {
+            var lanes: [String: Int] = [:]
             let all = EventLayout.mergeDuplicates(store.spanningEvents(from: .distantPast, to: .distantFuture).sorted(by: byStart), rank: bySidebar).map(\.primary)
             var laneEnds: [Int] = []
+            let epoch = calendar.startOfDay(for: Date(timeIntervalSinceReferenceDate: 0))
             for event in all {
                 guard let start = event.startDate, let end = event.endDate else { continue }
-                let s = dayOrdinal(calendar.startOfDay(for: start), calendar: calendar, epoch: rangeStart)
-                let e = dayOrdinal(calendar.startOfDay(for: max(end.addingTimeInterval(-1), start)), calendar: calendar, epoch: rangeStart)
+                let s = dayOrdinal(calendar.startOfDay(for: start), calendar: calendar, epoch: epoch)
+                let e = dayOrdinal(calendar.startOfDay(for: max(end.addingTimeInterval(-1), start)), calendar: calendar, epoch: epoch)
                 if let free = laneEnds.indices.first(where: { laneEnds[$0] < s }) {
-                    globalLanes[eventKey(event)] = free
+                    lanes[eventKey(event)] = free
                     laneEnds[free] = e
                 } else {
-                    globalLanes[eventKey(event)] = laneEnds.count
+                    lanes[eventKey(event)] = laneEnds.count
                     laneEnds.append(e)
                 }
             }
+            return lanes
         }
 
         var laneEnds: [Int] = []

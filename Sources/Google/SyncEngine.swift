@@ -18,6 +18,9 @@ struct CacheFile: Codable {
     var cacheRevision: Int?
     /// Writes made offline, waiting to replay (nil in pre-outbox caches).
     var pendingOps: [PendingOp]?
+    /// Zone the all-day dates were parsed in (local midnight). Launching in
+    /// another zone (the app was quit during a flight) re-lists everything.
+    var timeZone: String?
 }
 
 /// A server write that couldn't be sent (offline / transient failure), kept
@@ -94,6 +97,16 @@ final class SyncEngine: ObservableObject {
 
     private let accounts = AccountManager.shared
     private var saveTask: Task<Void, Never>?
+    /// Records/calendars changed since the last cache write. A sync pass
+    /// that brought nothing new must not rebuild the store or rewrite the
+    /// cache: with dozens of calendars that was a full event-list rebuild
+    /// and re-render per calendar, on every timer tick and app activation.
+    private var unsaved = false
+    private var lastSave = Date()
+    private func didChange() {
+        unsaved = true
+        onChange?()
+    }
     private var syncTask: Task<Void, Never>?
     private var bag = Set<AnyCancellable>()
     private let pathMonitor = NWPathMonitor()
@@ -129,6 +142,10 @@ final class SyncEngine: ObservableObject {
 
     static var cacheURL: URL {
         let fm = FileManager.default
+        #if DEBUG
+        // Test builds can sync against a copy instead of the real cache.
+        if let path = ProcessInfo.processInfo.environment["FORKCAL_CACHE"] { return URL(fileURLWithPath: path) }
+        #endif
         #if os(iOS)
         if let group = fm.containerURL(forSecurityApplicationGroupIdentifier: WidgetData.suiteName) {
             return group.appendingPathComponent("cache.json")
@@ -151,7 +168,8 @@ final class SyncEngine: ObservableObject {
         // Failed pushes before v0.15.28 could leave locally-edited records the
         // incremental sync never heals (the server copy never changed, so it's
         // never re-sent). One full re-list per calendar rebuilds from truth.
-        if file.cacheRevision != SyncEngine.cacheRevision { syncTokens.removeAll() }
+        if file.cacheRevision != SyncEngine.cacheRevision { dropAllTokens() }
+        if let zone = file.timeZone, zone != TimeZone.current.identifier { dropAllTokens() }
         window = DateInterval(start: file.windowStart, end: file.windowEnd)
         lastSync = file.lastSync
         pendingOps = file.pendingOps ?? []
@@ -167,6 +185,7 @@ final class SyncEngine: ObservableObject {
     }
 
     func scheduleSave() {
+        unsaved = true
         saveTask?.cancel()
         saveTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 800_000_000)
@@ -175,7 +194,21 @@ final class SyncEngine: ObservableObject {
         }
     }
 
-    func saveNow() {
+    /// App is quitting / going to the background: a write still inside the
+    /// save debounce (an offline edit made a second ago) must reach disk.
+    func flush() {
+        guard unsaved else { return }
+        saveTask?.cancel()
+        saveNow(wait: true)
+    }
+
+    /// One writer at a time, in order: overlapping encodes on a concurrent
+    /// queue could finish out of order and leave the older snapshot on disk.
+    private static let saveQueue = DispatchQueue(label: "forkcal.save", qos: .utility)
+
+    func saveNow(wait: Bool = false) {
+        unsaved = false
+        lastSave = Date()
         let file = CacheFile(
             calendars: calendars,
             events: records.values.flatMap { $0.values },
@@ -185,14 +218,16 @@ final class SyncEngine: ObservableObject {
             windowEnd: window.end,
             lastSync: lastSync,
             cacheRevision: SyncEngine.cacheRevision,
-            pendingOps: pendingOps
+            pendingOps: pendingOps,
+            timeZone: TimeZone.current.identifier
         )
         let url = SyncEngine.cacheURL
-        DispatchQueue.global(qos: .utility).async {
+        let write = {
             if let data = try? JSONEncoder().encode(file) {
                 try? data.write(to: url, options: .atomic)
             }
         }
+        if wait { SyncEngine.saveQueue.sync(execute: write) } else { SyncEngine.saveQueue.async(execute: write) }
     }
 
     // MARK: - Accounts
@@ -224,15 +259,26 @@ final class SyncEngine: ObservableObject {
         if interval.start < start { start = interval.start.addingTimeInterval(-365 * 86400) }
         if interval.end > end { end = interval.end.addingTimeInterval(365 * 86400) }
         window = DateInterval(start: start, end: end)
-        syncTokens.removeAll()
+        dropAllTokens()
         syncAll()
     }
 
     /// Full re-list of every calendar: all-day dates were parsed at local
     /// midnight, so a system time-zone change leaves them shifted.
     func relistAll() {
-        syncTokens.removeAll()
+        dropAllTokens()
         syncAll()
+    }
+
+    /// Bumped whenever tokens are dropped to force a full re-list. A listing
+    /// already in flight must not store its token afterwards: that turned the
+    /// follow-up pass incremental, so a newly widened window (or the new time
+    /// zone) was never fetched for that calendar.
+    private var tokenEpoch = 0
+    private func dropAllTokens() {
+        syncTokens.removeAll()
+        tokenEpoch += 1
+        unsaved = true // the re-list's result is saved even if no record differs
     }
 
     // MARK: - Sync
@@ -286,14 +332,18 @@ final class SyncEngine: ObservableObject {
             isOffline = false
             lastError = errors.joined(separator: "\n")
         }
-        scheduleSave()
-        onChange?()
+        // Unchanged passes still earn fresh sync tokens: persist those hourly.
+        if unsaved || Date().timeIntervalSince(lastSave) > 3600 { scheduleSave() }
     }
 
     private func syncAccount(_ account: GoogleAccount) async throws {
         let token = try await accounts.validToken(for: account.email)
         let list = try await GoogleCalendarAPI.calendarList(token: token)
         // Reconcile this account's calendars in place (stable object identity)
+        func signature() -> [[String?]] {
+            calendars.map { [$0.calendarIdentifier, $0.title, $0.colorHex, $0.accessRole, "\($0.isPrimary)", $0.timeZone] }
+        }
+        let before = signature()
         var seen = Set<String>()
         for entry in list where entry.deleted != true {
             let key = CalCalendar.key(account: account.email, calendar: entry.id)
@@ -317,7 +367,7 @@ final class SyncEngine: ObservableObject {
             syncTokens[cal.calendarIdentifier] = nil
         }
         calendars.removeAll { $0.accountID == account.email && !seen.contains($0.calendarIdentifier) }
-        onChange?()
+        if signature() != before { didChange() }
 
         let mine = calendars.filter { $0.accountID == account.email && $0.accessRole != "freeBusyReader" }
         // Calendars sync concurrently; each one's result lands on the main actor.
@@ -359,6 +409,8 @@ final class SyncEngine: ObservableObject {
             liveListings -= 1
             if liveListings == 0 { localWrites.removeAll() }
         }
+        let epoch = tokenEpoch
+        let window = window // every page of one listing asks for the same range
         var syncToken = syncTokens[key]
         var fresh: [String: EventRecord] = syncToken == nil ? [:] : (records[key] ?? [:])
         var touchedMasters = Set<String>()
@@ -394,7 +446,7 @@ final class SyncEngine: ObservableObject {
             if let next = result.nextPageToken {
                 page = next
             } else {
-                if let token = result.nextSyncToken { syncTokens[key] = token }
+                if let token = result.nextSyncToken, epoch == tokenEpoch { syncTokens[key] = token }
                 break
             }
         }
@@ -416,8 +468,10 @@ final class SyncEngine: ObservableObject {
                 fresh[op.eventID] = nil
             }
         }
-        records[key] = fresh
-        onChange?()
+        if (records[key] ?? [:]) != fresh {
+            records[key] = fresh
+            didChange()
+        }
         // Series masters: fetch rules for any series touched in this pass
         if !touchedMasters.isEmpty {
             await fetchMasters(touchedMasters, calendar: cal, token: token)
@@ -444,10 +498,11 @@ final class SyncEngine: ObservableObject {
                 r.recurrence = masters[key + "|" + r.recurringEventId!]
                 dict[id] = r
             }
-            records[key] = dict
+            if dict != records[key] {
+                records[key] = dict
+                didChange()
+            }
         }
-        onChange?()
-        scheduleSave()
     }
 
     /// Re-sync a single calendar (after a write), quietly.
@@ -518,7 +573,10 @@ final class SyncEngine: ObservableObject {
 
     /// Force the next listing of this calendar to be a full re-list (heals
     /// local state that drifted from the server while offline).
-    func dropSyncToken(forKey key: String) { syncTokens[key] = nil }
+    func dropSyncToken(forKey key: String) {
+        syncTokens[key] = nil
+        tokenEpoch += 1
+    }
 
     private static func mergeBodies(_ a: Data?, _ b: Data?) -> Data? {
         guard let a else { return b }
@@ -544,7 +602,9 @@ final class SyncEngine: ObservableObject {
                 let token = try await accounts.validToken(for: op.accountID)
                 try await replay(op, token: token)
             } catch {
-                if error.isRetryableOffline { break }
+                // An expired sign-in waits for the user to sign in again; it
+                // used to roll back and discard every queued edit.
+                if error.isRetryableOffline || error is AuthError { break }
                 rejected.append(error.localizedDescription)
                 rollback(op)
             }
@@ -553,7 +613,7 @@ final class SyncEngine: ObservableObject {
         if !rejected.isEmpty {
             // A rejected op may have left optimistic edits (and mirrored
             // copies) the incremental sync can never re-send — re-list all.
-            syncTokens.removeAll()
+            dropAllTokens()
             lastError = "Offline change rejected — " + rejected.joined(separator: "\n")
         }
         scheduleSave()

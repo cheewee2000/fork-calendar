@@ -3,29 +3,22 @@ import Foundation
 import WidgetKit
 #endif
 
-/// Mirrors the settings the widget needs into the shared app-group container
-/// and pokes WidgetKit when data changes. No-op on macOS (no widget there).
+/// Writes the widget's event snapshot into the shared app-group container
+/// and pokes WidgetKit when it changes. No-op on macOS (no widget there).
 enum WidgetBridge {
-    static func mirror(hiddenCalendarIDs: Set<String>? = nil,
-                       calendarColors: [String: String]? = nil,
-                       showDeclined: Bool? = nil) {
-        #if os(iOS)
-        guard let d = UserDefaults(suiteName: WidgetData.suiteName) else { return }
-        if let ids = hiddenCalendarIDs { d.set(Array(ids), forKey: "hiddenCalendarIDs") }
-        if let colors = calendarColors { d.set(colors, forKey: "calendarColors") }
-        if let show = showDeclined { d.set(show, forKey: "showDeclined") }
-        WidgetCenter.shared.reloadAllTimelines()
-        #endif
-    }
+    #if os(iOS)
+    private static var lastPublished: Data?
+    #endif
 
-    /// Write the upcoming-events snapshot the widget renders.
+    /// Write the upcoming-events snapshot the widget renders (skipped when
+    /// nothing changed: every store reload lands here).
     static func publish(_ items: [WidgetItem]) {
         #if os(iOS)
         guard let url = WidgetData.fileURL else { return }
         let sorted = items.sorted { $0.start != $1.start ? $0.start < $1.start : $0.id < $1.id }
-        if let data = try? JSONEncoder().encode(sorted) {
-            try? data.write(to: url, options: .atomic)
-        }
+        guard let data = try? JSONEncoder().encode(sorted), data != lastPublished else { return }
+        lastPublished = data
+        try? data.write(to: url, options: .atomic)
         WidgetCenter.shared.reloadAllTimelines()
         #endif
     }

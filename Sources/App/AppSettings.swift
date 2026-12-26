@@ -23,7 +23,6 @@ final class AppSettings: ObservableObject {
     @Published var showDeclined: Bool {
         didSet {
             UserDefaults.standard.set(showDeclined, forKey: "showDeclined")
-            WidgetBridge.mirror(showDeclined: showDeclined)
         }
     }
     @Published var showWeekends: Bool { didSet { UserDefaults.standard.set(showWeekends, forKey: "showWeekends") } }
@@ -37,7 +36,6 @@ final class AppSettings: ObservableObject {
     @Published var calendarColors: [String: String] {
         didSet {
             UserDefaults.standard.set(calendarColors, forKey: "calendarColors")
-            WidgetBridge.mirror(calendarColors: calendarColors)
         }
     }
     /// Google OAuth desktop-app client (user-supplied, from console.cloud.google.com)

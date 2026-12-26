@@ -144,13 +144,13 @@ struct TimeGridView: View {
                                     }
                                     MonthCell(day: day, cellW: colWidth, rowH: stripH,
                                               laneInset: CGFloat(stripLanes) * 16, showsTimedEvents: false,
-                                              showsWeekday: true, dateLineInset: overflows ? 14 : 0)
+                                              showsWeekday: true, dateLineInset: overflows ? 14 : 0, singleRow: true)
                                         .frame(width: colWidth, height: stripH)
                                         .transition(.identity)
                                 }
                             }
                             ForEach(stripBars) { bar in
-                                MonthSpanBar(bar: bar, cellW: colWidth, rowH: stripH, barsTop: 24)
+                                MonthSpanBar(bar: bar, cellW: colWidth, rowH: stripH, barsTop: 24, singleRow: true)
                             }
                             SpanOverflowMarkers(allBars: allStripBars, dayCount: extDays.count, cellW: colWidth,
                                                 laneCap: laneCap, onTap: appState.toggleAllDay)
@@ -243,7 +243,9 @@ struct TimeGridView: View {
             .onChange(of: days.count) {
                 appState.gridColumnWidth = pageWidth / CGFloat(max(days.count, 1))
             }
-            .onChange(of: appState.currentDate) {
+            // Only when the columns change: tapping a date in the strip of a
+            // grid resting mid-page used to snap it back by up to a page.
+            .onChange(of: days) {
                 guard !appState.isPanning else { return }
                 var t = Transaction()
                 t.disablesAnimations = true
@@ -454,7 +456,11 @@ struct DayColumn: View {
                     }
                     guard completed, let s = draftStart, var e = draftEnd else { return }
                     if abs(e - s) < hourHeight / 4 { e = s + hourHeight }
-                    createEvent(fromY: min(s, e), toY: max(s, e))
+                    if appState.availabilityMode {
+                        addSlot(fromY: min(s, e), toY: max(s, e))
+                    } else {
+                        createEvent(fromY: min(s, e), toY: max(s, e))
+                    }
                 }
             )
             #endif
@@ -948,7 +954,13 @@ struct EventBlockView: View {
         let minuteDelta = (Double(translation.height / hourHeight) * 60 / snapMinutes).rounded() * snapMinutes
         let dayDelta = (translation.width / colWidth).rounded()
         guard minuteDelta != 0 || dayDelta != 0 else { return }
-        let interval = minuteDelta * 60 + Double(dayDelta) * 86400
+        // Days move by the calendar, not by 86,400 s: across a DST change the
+        // block previewed at 9:00 used to be saved at 10:00 (or 8:00).
+        let cal = appState.calendar
+        let oldStart: Date = item.event.startDate
+        let newStart = (cal.date(byAdding: .day, value: Int(dayDelta), to: oldStart) ?? oldStart)
+            .addingTimeInterval(minuteDelta * 60)
+        let interval = newStart.timeIntervalSince(oldStart)
         var isOption = false
         #if os(macOS)
         isOption = NSEvent.modifierFlags.contains(.option)
