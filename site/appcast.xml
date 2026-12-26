@@ -6,16 +6,16 @@
     <description>Updates for Fork Calendar</description>
     <language>en</language>
     <item>
-      <title>Fork Calendar 0.16.41</title>
-      <link>https://github.com/cheewee2000/fork-calendar/releases/tag/v0.16.41</link>
-      <sparkle:version>142</sparkle:version>
-      <sparkle:shortVersionString>0.16.41</sparkle:shortVersionString>
+      <title>Fork Calendar 0.16.42</title>
+      <link>https://github.com/cheewee2000/fork-calendar/releases/tag/v0.16.42</link>
+      <sparkle:version>143</sparkle:version>
+      <sparkle:shortVersionString>0.16.42</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
-      <description><![CDATA[<p>Links in an event open: map links pasted as the location, the URL field, and web addresses in the notes.</p>]]></description>
+      <description><![CDATA[<p>Faster and quieter: syncing no longer stutters the calendar or rewrites its cache when nothing changed, and stepping between weeks is quicker. Fixes: Cmd-Delete in a text field no longer deletes the event, the event panel no longer undoes a resize, custom repeat rules survive an end-date change, moves across daylight-saving keep their time, and the mini month navigates again.</p>]]></description>
       <enclosure
-        url="https://github.com/cheewee2000/fork-calendar/releases/download/v0.16.41/Fork-Calendar-0.16.41.zip"
+        url="https://github.com/cheewee2000/fork-calendar/releases/download/v0.16.42/Fork-Calendar-0.16.42.zip"
         type="application/octet-stream"
-        sparkle:edSignature="PloptMRFJZ3MHJP+XUzZbT7ApSYfF+FebeX+XRh+QuZBADNWrlF3NsaYYzKQrP7twcZS0QJOo78Bngsq7/ZtDg==" length="3042490"/>
+        sparkle:edSignature="KTPdaNqxEb+00ZaTpiv3ALOdfJfRW9OAtlK/3l0kiU8kXimZqCJC46/uIjwe9uwK73gbhsdWmdOlX0whSI3GAA==" length="3070060"/>
     </item>
   </channel>
 </rss>
