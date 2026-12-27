@@ -6,16 +6,16 @@
     <description>Updates for Fork Calendar</description>
     <language>en</language>
     <item>
-      <title>Fork Calendar 0.16.44</title>
-      <link>https://github.com/cheewee2000/fork-calendar/releases/tag/v0.16.44</link>
-      <sparkle:version>145</sparkle:version>
-      <sparkle:shortVersionString>0.16.44</sparkle:shortVersionString>
+      <title>Fork Calendar 0.16.45</title>
+      <link>https://github.com/cheewee2000/fork-calendar/releases/tag/v0.16.45</link>
+      <sparkle:version>146</sparkle:version>
+      <sparkle:shortVersionString>0.16.45</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
-      <description><![CDATA[<p>Fixes from the audit: no more duplicate when a new event is edited before its first save lands; edits made while an older one is still queued offline no longer get overwritten; 'this and all future events' can't lose later occurrences; iPhone month view and week strip respond to taps and long-press again; half-hour time zones (India) show the right gutter labels; week-to-month opens on the right week; Cmd-V lands where you are; resizing across a DST change follows the clock; faster palette search; 'Tee time' no longer asks for a time zone.</p>]]></description>
+      <description><![CDATA[<p>Two sync fixes: a new repeating event edited again right away no longer has that edit held up and applied over later changes; and with 'this and all future events', guests are invited to the new series only once the old one has been cut, so they never get an invitation that is then withdrawn.</p>]]></description>
       <enclosure
-        url="https://github.com/cheewee2000/fork-calendar/releases/download/v0.16.44/Fork-Calendar-0.16.44.zip"
+        url="https://github.com/cheewee2000/fork-calendar/releases/download/v0.16.45/Fork-Calendar-0.16.45.zip"
         type="application/octet-stream"
-        sparkle:edSignature="A3NxbvICvxrLpxJn/gbygtppUQdVcpbdF1mYowDOVHUVT6TV1abDtQxMePKUlB4A/ggTSfDS5NxvgfbmshvBAg==" length="3103615"/>
+        sparkle:edSignature="bB5SFzcGT4x8ptZ9tGpQFZrFvuOBTnWSmCHxxXqwQhDb7cfVMbhgyU4z+24FZLO+7MqH1nv9uKHvWX/+cyoCBQ==" length="3106394"/>
     </item>
   </channel>
 </rss>
