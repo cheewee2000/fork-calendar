@@ -6,16 +6,16 @@
     <description>Updates for Fork Calendar</description>
     <language>en</language>
     <item>
-      <title>Fork Calendar 0.16.43</title>
-      <link>https://github.com/cheewee2000/fork-calendar/releases/tag/v0.16.43</link>
-      <sparkle:version>144</sparkle:version>
-      <sparkle:shortVersionString>0.16.43</sparkle:shortVersionString>
+      <title>Fork Calendar 0.16.44</title>
+      <link>https://github.com/cheewee2000/fork-calendar/releases/tag/v0.16.44</link>
+      <sparkle:version>145</sparkle:version>
+      <sparkle:shortVersionString>0.16.44</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
-      <description><![CDATA[<p>Lighter: events more than 18 months ahead are no longer kept cached between launches (they load when you go there), which cuts the cache and memory by about a third.</p>]]></description>
+      <description><![CDATA[<p>Fixes from the audit: no more duplicate when a new event is edited before its first save lands; edits made while an older one is still queued offline no longer get overwritten; 'this and all future events' can't lose later occurrences; iPhone month view and week strip respond to taps and long-press again; half-hour time zones (India) show the right gutter labels; week-to-month opens on the right week; Cmd-V lands where you are; resizing across a DST change follows the clock; faster palette search; 'Tee time' no longer asks for a time zone.</p>]]></description>
       <enclosure
-        url="https://github.com/cheewee2000/fork-calendar/releases/download/v0.16.43/Fork-Calendar-0.16.43.zip"
+        url="https://github.com/cheewee2000/fork-calendar/releases/download/v0.16.44/Fork-Calendar-0.16.44.zip"
         type="application/octet-stream"
-        sparkle:edSignature="gJw5hnbWsJJMuuhiE6mkl4cjIBxRKl2WOTqmGEdv8BqYi44/EgFUTFpkbG4DhyR+5MwQX+c1hIcCK56VQSDnBg==" length="3068661"/>
+        sparkle:edSignature="A3NxbvICvxrLpxJn/gbygtppUQdVcpbdF1mYowDOVHUVT6TV1abDtQxMePKUlB4A/ggTSfDS5NxvgfbmshvBAg==" length="3103615"/>
     </item>
   </channel>
 </rss>
