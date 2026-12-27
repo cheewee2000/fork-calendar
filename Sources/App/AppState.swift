@@ -114,11 +114,15 @@ final class PanModel: ObservableObject {
 @Observable
 final class AppState {
     var currentDate = Date() {
-        didSet { scheduleParkedMonthSync() }
+        didSet {
+            // ⌘V went to the slot last hovered, by then often off screen.
+            if currentDate != oldValue { pasteTarget = nil }
+            scheduleParkedMonthSync()
+        }
     }
     var viewMode: ViewMode = ViewMode(saveKey: UserDefaults.standard.string(forKey: "lastViewMode")) ?? .week {
         didSet {
-            if viewMode != oldValue { gridAnchor = nil }
+            if viewMode != oldValue { gridAnchor = nil; pasteTarget = nil }
             UserDefaults.standard.set(viewMode.saveKey, forKey: "lastViewMode")
         }
     }
@@ -313,10 +317,6 @@ final class AppState {
             // it folds in the align phase.
             allDayExpanded = false
             zoomSpec = ZoomSpec(direction: 0, anchorY: 0, scale: 1, kind: .gridMonth)
-            // Pin the month's opening scroll to the week being viewed,
-            // overriding any stale target (e.g. a "Today" pressed back in
-            // grid mode) so strip, sheet, and settled month agree.
-            monthScrollTarget = currentDate
             let gen = overlapGeneration
             let cover: () -> Void = {
                 guard self.overlapGeneration == gen else { return }
@@ -351,7 +351,13 @@ final class AppState {
                 // has, so it slides in the keypress's own commit.
                 if alreadyMounted { slide() } else { DispatchQueue.main.async(execute: slide) }
             }
+            // Pin the month's opening scroll to the week being viewed,
+            // overriding any stale target (e.g. a "Today" pressed back in
+            // grid mode) so strip, sheet, and settled month agree. Taken
+            // after the realign, which may move currentDate to the week on
+            // screen: before it, the month opened on the week left behind.
             if aligned {
+                monthScrollTarget = currentDate
                 cover()
             } else {
                 // Capture the visual position BEFORE the mode swap, then slide
@@ -359,6 +365,7 @@ final class AppState {
                 // re-pointed at the week on screen — one animated move.
                 realignGrid()
                 viewMode = .week // no-op if already .week; didSet re-clears anchor
+                monthScrollTarget = currentDate
                 // The sheet waits for the align to finish. The countdown is
                 // anchored one runloop later — after the align's commit has
                 // rendered — because the align's animation clock starts at its
@@ -558,7 +565,7 @@ final class AppState {
                     if key == "menu" { MenuBarView.toggle() }
                     #if DEBUG
                     // "demo" runs the describe box's and the mini grid's self-checks (stderr).
-                    if key == "demo" { EventAssistant.demo(); GridLayout.demo(); Links.demo() }
+                    if key == "demo" { EventAssistant.demo(); GridLayout.demo(); Links.demo(); Fmt.demo() }
                     #endif
                     if key.hasPrefix("type:") {
                         self.paletteOpen = true

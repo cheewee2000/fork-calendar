@@ -316,6 +316,8 @@ struct TimeGridView: View {
                             if labeled, let tz = TimeZone(identifier: id) {
                                 Text(hourLabel(hour, timeZone: tz))
                                     .font(CWT.mono(9))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.7) // "11:30a" in a half-hour zone
                                     .foregroundStyle(CWT.inkFaint)
                                     .offset(y: -6)
                             }
@@ -874,11 +876,11 @@ struct EventBlockView: View {
         guard minutes != 0 else { return }
         let snapshot = EventSnapshot(item.event)
         if top {
-            let newStart = item.event.startDate.addingTimeInterval(minutes * 60)
+            let newStart = appState.calendar.date(item.event.startDate, movedByWallMinutes: minutes)
             guard newStart < item.event.endDate else { return }
             item.event.startDate = newStart
         } else {
-            let newEnd = item.event.endDate.addingTimeInterval(minutes * 60)
+            let newEnd = appState.calendar.date(item.event.endDate, movedByWallMinutes: minutes)
             guard newEnd > item.event.startDate else { return }
             item.event.endDate = newEnd
         }
@@ -958,8 +960,8 @@ struct EventBlockView: View {
         // block previewed at 9:00 used to be saved at 10:00 (or 8:00).
         let cal = appState.calendar
         let oldStart: Date = item.event.startDate
-        let newStart = (cal.date(byAdding: .day, value: Int(dayDelta), to: oldStart) ?? oldStart)
-            .addingTimeInterval(minuteDelta * 60)
+        let newStart = cal.date(cal.date(byAdding: .day, value: Int(dayDelta), to: oldStart) ?? oldStart,
+                                movedByWallMinutes: minuteDelta)
         let interval = newStart.timeIntervalSince(oldStart)
         var isOption = false
         #if os(macOS)

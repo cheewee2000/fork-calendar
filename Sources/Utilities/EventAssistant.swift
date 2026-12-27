@@ -219,18 +219,31 @@ final class EventAssistant {
         // Zone: "<city> time" / "<name> time" in the text. (The detector
         // reads most of these itself — "7pm Tokyo time", "9am PST" — and its
         // answer, taken below, wins.) A "… time" that names no zone is asked
-        // about only when it looks like one ("Narnia time", not "lunch time").
+        // about only when it looks like one: capitalised and right after a
+        // clock time ("3pm Narnia time", not "lunch time" or a "Tee time"
+        // that opens the sentence). Every such phrase is read, not just the
+        // first, so one that names no zone can't hide one that does.
         var zone: TimeZone?
         var zoneWords = ""
-        if let r = all.range(of: #"\b([A-Za-z]+ )?[A-Za-z]+ time\b"#, options: .regularExpression) {
+        var unknownZone: String?
+        let zoneRE = try? NSRegularExpression(pattern: #"\b([A-Za-z]+ )?[A-Za-z]+ time\b"#)
+        for m in zoneRE?.matches(in: all, range: NSRange(all.startIndex..., in: all)) ?? [] {
+            guard let r = Range(m.range, in: all) else { continue }
             let phrase = String(all[r])
             let lastTwo = phrase.split(separator: " ").suffix(2).joined(separator: " ")
-            zone = timeZone(named: phrase) ?? timeZone(named: lastTwo)
-            if zone != nil {
+            if let z = timeZone(named: phrase) ?? timeZone(named: lastTwo) {
+                zone = z
                 zoneWords = phrase
-            } else if lastTwo.first?.isUppercase == true {
-                out.question = "Which time zone is “\(lastTwo)”?"
+            } else if lastTwo.first?.isUppercase == true,
+                      has(#"(\d|[ap]\.?m\.?) *$"#, String(all[..<r.upperBound].dropLast(lastTwo.count))) {
+                unknownZone = lastTwo
             }
+        }
+        if zone == nil, let unknownZone {
+            // A bare zone as the latest message answers the question, which
+            // used to be asked again whatever was said.
+            zone = typed.count > 1 ? typed.last.flatMap(timeZone(named:)) : nil
+            if zone == nil { out.question = "Which time zone is “\(unknownZone)”?" }
         }
 
         // When: every date the detector finds in what was typed. A day in
@@ -388,6 +401,8 @@ extension EventAssistant {
         assert(resolve(Phrases(title: "Call"), typed: ["call Friday at 7"], defaultMinutes: 60).question == "7 AM or PM?")
         assert(resolve(Phrases(title: "Call"), typed: ["call Friday"], defaultMinutes: 60).question?.hasPrefix("What time") == true)
         assert(resolve(Phrases(title: "Sync"), typed: ["sync Friday 3pm Narnia time"], defaultMinutes: 60).question?.contains("Narnia") == true)
+        assert(resolve(Phrases(title: "Sync"), typed: ["sync Friday 3pm Narnia time", "Tokyo"], defaultMinutes: 60).timeZone == "Asia/Tokyo")
+        assert(resolve(Phrases(title: "Tee time"), typed: ["Tee time Saturday 8am"], defaultMinutes: 60).question == nil)
         assert(resolve(Phrases(title: "Flight to Seoul", place: "friday"), typed: ["flight to Seoul friday 8pm to 11pm"], defaultMinutes: 60).title == "Flight to Seoul")
         assert(resolve(Phrases(title: "Call", place: "friday"), typed: ["call friday at 7pm"], defaultMinutes: 60).location == nil)
         assert(resolve(Phrases(), typed: ["lunch tomorrow noon to 1:30"], defaultMinutes: 60).title == "Lunch")

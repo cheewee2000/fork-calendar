@@ -467,22 +467,11 @@ struct MonthCell: View {
         }
         .padding(3)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(
-            (evenMonth ? CWT.monthBand : Color.clear)
-                // Ink tint, not a paper tone: stays visible on both the
-                // plain and the banded month.
-                .overlay(isWeekend ? CWT.ink.opacity(0.04) : Color.clear)
-                .overlay(isInDraftRange ? Color.accentColor.opacity(0.14) : Color.clear)
-        )
-        .overlay(alignment: .top) {
-            Rectangle().fill(CWT.rule).frame(height: 1)
-        }
-        .overlay(alignment: .leading) {
-            Rectangle().fill(CWT.ruleSoft).frame(width: 1)
-        }
-        .contentShape(Rectangle())
         #if os(iOS)
-        // Background layer so chips' own touch layers stay above it.
+        // Directly behind the cell's content, so chips' own touch layers
+        // stay above it, and in front of the fill and the content shape
+        // below: placed after those it sat behind the cell's own hit area
+        // and never received a touch (no tap, no long-press to create).
         .background {
             LongPressDrag(
                 onTap: { _ in
@@ -507,12 +496,30 @@ struct MonthCell: View {
                 }
             )
         }
-        #else
+        #endif
+        .background(
+            (evenMonth ? CWT.monthBand : Color.clear)
+                // Ink tint, not a paper tone: stays visible on both the
+                // plain and the banded month.
+                .overlay(isWeekend ? CWT.ink.opacity(0.04) : Color.clear)
+                .overlay(isInDraftRange ? Color.accentColor.opacity(0.14) : Color.clear)
+        )
+        .overlay(alignment: .top) {
+            Rectangle().fill(CWT.rule).frame(height: 1)
+        }
+        .overlay(alignment: .leading) {
+            Rectangle().fill(CWT.ruleSoft).frame(width: 1)
+        }
+        .contentShape(Rectangle())
+        #if os(macOS)
         .onTapGesture(count: 2) {
             appState.currentDate = day
             appState.setViewMode(.day)
         }
-        .onTapGesture { appState.currentDate = day }
+        .onTapGesture {
+            appState.currentDate = day
+            appState.pasteTarget = (day, false) // the day change above cleared it
+        }
         .gesture(createDrag)
         .onHover { inside in if inside { appState.pasteTarget = (day, false) } }
         #endif

@@ -35,6 +35,15 @@ extension Calendar {
         return Double(c.hour ?? 0) + Double(c.minute ?? 0) / 60 + Double(c.second ?? 0) / 3600
     }
 
+    /// `date` moved by minutes of wall clock, which is what a drag in the
+    /// grid shows; elapsed minutes land an hour off across a DST change.
+    func date(_ date: Date, movedByWallMinutes minutes: Double) -> Date {
+        let day = startOfDay(for: date)
+        let hours = wallHours(of: date, in: day) + minutes / 60
+        guard hours >= 0, hours < 24 else { return date.addingTimeInterval(minutes * 60) }
+        return self.date(atWallHours: hours, in: day)
+    }
+
     /// Inverse of `wallHours`: the instant at wall-clock `hours` on `day`.
     func date(atWallHours hours: Double, in day: Date) -> Date {
         let dayStart = startOfDay(for: day)
@@ -88,14 +97,18 @@ enum Fmt {
             zoneHour[zone.identifier] = f
             return f
         } ?? hour
-        guard f.dateFormat.contains("a") else { return f.string(from: date) }
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = f.timeZone
-        let h = cal.component(.hour, from: date)
+        let c = cal.dateComponents([.hour, .minute], from: date)
+        // Zones offset by 30 or 45 minutes (India, Nepal) are mid-hour at
+        // every grid line: "5:30a", not a bare "5a" that is half an hour off.
+        let h = c.hour ?? 0, m = c.minute ?? 0
+        let minutes = m == 0 ? "" : String(format: ":%02d", m)
+        guard f.dateFormat.contains("a") else { return f.string(from: date) + minutes }
         let h12 = h % 12 == 0 ? 12 : h % 12
         let symbol: String? = h < 12 ? f.amSymbol : f.pmSymbol
         let suffix = symbol?.first.map { String($0).lowercased() } ?? ""
-        return "\(h12)\(suffix)"
+        return "\(h12)\(minutes)\(suffix)"
     }
     static let dayNum: DateFormatter = {
         let f = DateFormatter()
@@ -132,3 +145,21 @@ enum Fmt {
         interval.timeZone = .current
     }
 }
+
+#if DEBUG
+extension Fmt {
+    /// Self-check (DEBUG "demo" hook).
+    static func demo() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "America/New_York")!
+        // 8 Mar 2026, clocks jump 2:00 → 3:00: 1:30 dragged two grid hours
+        // down reads 3:30 (it was saved as 4:30).
+        let d = cal.date(from: DateComponents(year: 2026, month: 3, day: 8, hour: 1, minute: 30))!
+        let moved = cal.dateComponents([.hour, .minute], from: cal.date(d, movedByWallMinutes: 120))
+        assert(moved.hour == 3 && moved.minute == 30)
+        let epoch = Date(timeIntervalSince1970: 0)
+        assert(compactHour(epoch, timeZone: TimeZone(identifier: "Asia/Kolkata")).contains(":30"))
+        assert(!compactHour(epoch, timeZone: TimeZone(identifier: "Asia/Tokyo")).contains(":"))
+    }
+}
+#endif

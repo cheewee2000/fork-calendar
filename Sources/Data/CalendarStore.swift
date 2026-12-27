@@ -123,6 +123,7 @@ final class CalendarStore: ObservableObject {
             guard let self else { return }
             self.findEvent(id: old)?.id = new
             self.remapUndo(from: old, to: new)
+            for dict in self.engine.records.values { if let r = dict[new] { self.landed[old] = r } }
         }
         // Deduplicated: the engine re-assigns these on every pass, and each
         // assignment here would re-render every view observing the store.
@@ -294,6 +295,7 @@ final class CalendarStore: ObservableObject {
 
     /// Rebuild `calendars`/`events` from the engine's records.
     func reload() {
+        searchIndex = nil
         calendars = engine.calendars
         guard let interval = fetchedInterval else {
             events = []
@@ -501,19 +503,27 @@ final class CalendarStore: ObservableObject {
 
     // MARK: - Search (whole cache)
 
-    func searchEvents(_ query: String) -> [CalEvent] {
+    /// Lowercased titles of every cached event, built on the first search
+    /// after a change: matching 22,000 titles case-insensitively took 22 to
+    /// 38 ms of main thread on every keystroke.
+    private var searchIndex: [(title: NSString, start: Date, key: String, id: String)]?
+
+    func searchEvents(_ query: String, limit: Int = 12) -> [CalEvent] {
         guard accessState == .granted, query.count >= 2 else { return [] }
-        let now = Date()
-        var lookup: [String: CalCalendar] = [:]
-        for cal in calendars { lookup[cal.calendarIdentifier] = cal }
-        var hits: [CalEvent] = []
-        for (key, dict) in engine.records {
-            guard let cal = lookup[key] else { continue }
-            for r in dict.values where r.status != "cancelled" && (r.title ?? "").localizedCaseInsensitiveContains(query) {
-                hits.append(CalEvent(record: r, calendar: cal))
-            }
+        let index = searchIndex ?? engine.records.flatMap { key, dict in
+            dict.values.filter { $0.status != "cancelled" }
+                .map { (title: ($0.title ?? "").lowercased() as NSString, start: $0.start, key: key, id: $0.id) }
         }
-        return hits.sorted { abs($0.startDate.timeIntervalSince(now)) < abs($1.startDate.timeIntervalSince(now)) }
+        searchIndex = index
+        let needle = query.lowercased()
+        let now = Date()
+        return index.filter { $0.title.range(of: needle, options: .literal).location != NSNotFound }
+            .sorted { abs($0.start.timeIntervalSince(now)) < abs($1.start.timeIntervalSince(now)) }
+            .prefix(limit)
+            .compactMap { hit in
+                guard let r = engine.record(id: hit.id, calendarKey: hit.key), let cal = engine.calendar(forKey: hit.key) else { return nil }
+                return CalEvent(record: r, calendar: cal)
+            }
     }
 
     // MARK: - Widgets
@@ -551,6 +561,40 @@ final class CalendarStore: ObservableObject {
         return event
     }
 
+    /// Inserts on their way to Google, by local id; each yields the record
+    /// Google created (nil when it failed or was queued for later).
+    private var inserting: [String: Task<EventRecord?, Never>] = [:]
+    /// Local id → the record Google created for it, whether the insert went
+    /// straight there or was replayed from the outbox. Kept for the session:
+    /// anything still holding the local id resolves to the created event.
+    private var landed: [String: EventRecord] = [:]
+
+    private func startInsert(_ event: CalEvent, calendar cal: CalCalendar) {
+        let localID = event.id
+        let earlier = inserting[localID]
+        // One at a time per local id: a save made before the first insert
+        // came back waits for it, then finds it in `landed` and updates that
+        // copy. It used to insert a second one.
+        inserting[localID] = Task { () -> EventRecord? in
+            _ = await earlier?.value
+            return await pushInsert(event, localID: localID)
+        }
+    }
+
+    /// A save of an event whose insert has already landed: update that copy.
+    private func amend(_ event: CalEvent, localID: String, created: EventRecord, calendar cal: CalCalendar) async -> EventRecord? {
+        let created = engine.record(id: created.id, calendarKey: created.calendarKey) ?? created
+        let key = cal.calendarIdentifier
+        engine.remove(id: localID, calendarKey: key)
+        if created.calendarKey != key { engine.remove(id: created.id, calendarKey: created.calendarKey) }
+        remapUndo(from: localID, to: created.id)
+        event.id = created.id
+        engine.upsert(event.record())
+        reload()
+        await pushUpdate(event, old: created, oldKey: created.calendarKey, span: .thisEvent)
+        return engine.record(id: event.id, calendarKey: key)
+    }
+
     func saveWithUndo(_ event: CalEvent, snapshot: EventSnapshot?, isNew: Bool, span: EditSpan) {
         guard let cal = event.calendar ?? defaultCalendar else {
             toast = "No writable calendar"
@@ -562,7 +606,7 @@ final class CalendarStore: ObservableObject {
             engine.upsert(event.record())
             undoStack.append(.remove(id: event.id))
             reload()
-            Task { await pushInsert(event) }
+            startInsert(event, calendar: cal)
         } else {
             let oldKey = snapshot?.calendarID ?? cal.calendarIdentifier
             let old = engine.record(id: event.id, calendarKey: oldKey)
@@ -652,9 +696,13 @@ final class CalendarStore: ObservableObject {
         case .restore(let id, let snapshot):
             if let event = findEvent(id: id) {
                 let before = EventSnapshot(event)
+                let standIn = event.record()
                 snapshot.apply(to: event, in: self)
                 let oldKey = before.calendarID ?? event.calendar?.calendarIdentifier ?? ""
-                let old = engine.record(id: id, calendarKey: oldKey)
+                // No record under this id = a series (see findEvent): the
+                // stand-in carries its rules, so the patch can take them off.
+                let old = engine.record(id: id, calendarKey: oldKey) ?? standIn
+                if engine.record(id: id, calendarKey: oldKey) == nil { engine.removeInstances(of: id, calendarKey: oldKey) }
                 if oldKey != event.calendar?.calendarIdentifier { engine.remove(id: id, calendarKey: oldKey) }
                 engine.upsert(event.record())
                 reload()
@@ -667,13 +715,14 @@ final class CalendarStore: ObservableObject {
             if event.calendar == nil || !(event.calendar?.allowsContentModifications ?? false) {
                 event.calendar = defaultCalendar
             }
-            guard event.calendar != nil else { return }
+            guard let cal = event.calendar else { return }
             engine.upsert(event.record())
             reload()
-            Task { await pushInsert(event) }
+            startInsert(event, calendar: cal)
         case .remove(let id):
             if let event = findEvent(id: id), let cal = event.calendar {
                 engine.remove(id: id, calendarKey: cal.calendarIdentifier)
+                engine.removeInstances(of: id, calendarKey: cal.calendarIdentifier)
                 reload()
                 Task { await pushDelete(event, calendar: cal, span: .thisEvent, notify: true) }
             }
@@ -684,6 +733,16 @@ final class CalendarStore: ObservableObject {
         if let match = events.first(where: { $0.id == id }) { return match }
         for (key, dict) in engine.records {
             if let r = dict[id] { return CalEvent(record: r, calendar: engine.calendar(forKey: key)) }
+        }
+        // A series is cached as its instances only: one of them stands in
+        // for the master, so undoing "create repeating event" still finds it.
+        for (key, dict) in engine.records {
+            if var r = dict.values.first(where: { $0.recurringEventId == id }) {
+                r.id = id
+                r.recurringEventId = nil
+                r.originalStart = nil
+                return CalEvent(record: r, calendar: engine.calendar(forKey: key))
+            }
         }
         return nil
     }
@@ -783,11 +842,28 @@ final class CalendarStore: ObservableObject {
         prompt.continuation.resume(returning: send)
     }
 
-    private func pushInsert(_ event: CalEvent) async {
-        guard let cal = event.calendar else { return }
-        let localID = event.id
+    @discardableResult
+    private func pushInsert(_ event: CalEvent, localID: String) async -> EventRecord? {
+        guard let cal = event.calendar else { return nil }
+        if let created = landed[localID] { return await amend(event, localID: localID, created: created, calendar: cal) }
         let wantedMeet = event.wantsMeet
         let updates = await sendUpdates(for: event, old: nil, verb: "Invite guests to")
+        // Landed while the guest prompt was up (an outbox replay).
+        if let created = landed[localID] { return await amend(event, localID: localID, created: created, calendar: cal) }
+        func queue() {
+            engine.enqueue(PendingOp(
+                kind: .insert, accountID: cal.accountID,
+                calendarKey: cal.calendarIdentifier, googleCalendarID: cal.googleID,
+                eventID: localID, body: PendingOp.encode(EventBody.full(event)),
+                sendUpdates: updates, optimistic: event.record(), rollback: nil
+            ))
+        }
+        // Its insert is still in the outbox: fold this save into that one.
+        if engine.hasPending(eventID: localID, calendarKey: cal.calendarIdentifier) {
+            queue()
+            engine.syncAll()
+            return nil
+        }
         do {
             let token = try await accounts.validToken(for: cal.accountID)
             let created = try await GoogleCalendarAPI.insert(
@@ -805,21 +881,19 @@ final class CalendarStore: ObservableObject {
             }
             reload()
             // Recurring masters → instances come from the server
+            landed[localID] = created.record(calendarKey: cal.calendarIdentifier)
             if !(event.recurrence ?? []).isEmpty { await engine.resync(calendarKey: cal.calendarIdentifier) }
+            return landed[localID]
         } catch {
             if error.isRetryableOffline {
-                engine.enqueue(PendingOp(
-                    kind: .insert, accountID: cal.accountID,
-                    calendarKey: cal.calendarIdentifier, googleCalendarID: cal.googleID,
-                    eventID: localID, body: PendingOp.encode(EventBody.full(event)),
-                    sendUpdates: updates, optimistic: event.record(), rollback: nil
-                ))
+                queue()
                 toast = "Offline — event will sync when you're back online"
             } else {
                 toast = "Couldn't create event — \(error.localizedDescription)"
                 engine.remove(id: localID, calendarKey: cal.calendarIdentifier)
                 reload()
             }
+            return nil
         }
     }
 
@@ -827,6 +901,24 @@ final class CalendarStore: ObservableObject {
         guard let cal = event.calendar else { return }
         let key = cal.calendarIdentifier
         let updates = await sendUpdates(for: event, old: old, verb: "Update")
+        // Calendar moves and series splits need a multi-step server
+        // conversation that can't be replayed blindly, so they never queue.
+        let queueable = oldKey == key && !(span == .futureEvents && event.recurringEventId != nil)
+        func queue() {
+            engine.enqueue(PendingOp(
+                kind: .update, accountID: cal.accountID,
+                calendarKey: key, googleCalendarID: cal.googleID,
+                eventID: event.id, body: PendingOp.encode(EventBody.patch(event, old: old)),
+                sendUpdates: updates, optimistic: event.record(), rollback: old
+            ))
+        }
+        // An older edit of this event is still in the outbox: sent now, this
+        // one would land first and be overwritten when that one replays.
+        if queueable, engine.hasPending(eventID: event.id, calendarKey: key) {
+            queue()
+            engine.syncAll()
+            return
+        }
         do {
             let token = try await accounts.validToken(for: cal.accountID)
             var eventID = event.id
@@ -886,17 +978,9 @@ final class CalendarStore: ObservableObject {
                 }
             }
         } catch {
-            // Offline: keep the optimistic edit and queue the patch — but not
-            // for calendar moves or series splits, which need a multi-step
-            // server conversation that can't be replayed blindly.
-            if error.isRetryableOffline, oldKey == key,
-               !(span == .futureEvents && event.recurringEventId != nil) {
-                engine.enqueue(PendingOp(
-                    kind: .update, accountID: cal.accountID,
-                    calendarKey: key, googleCalendarID: cal.googleID,
-                    eventID: event.id, body: PendingOp.encode(EventBody.patch(event, old: old)),
-                    sendUpdates: updates, optimistic: event.record(), rollback: old
-                ))
+            // Offline: keep the optimistic edit and queue the patch.
+            if error.isRetryableOffline, queueable {
+                queue()
                 toast = "Offline — change will sync when you're back online"
                 return
             }
@@ -927,15 +1011,31 @@ final class CalendarStore: ObservableObject {
         if let masterStart, abs(masterStart.timeIntervalSince(originalStart)) < 60 {
             var body = EventBody.full(event, includeAttendees: false)
             body["recurrence"] = newRules
+            // A patch merges start/end: a series turned all-day (or back)
+            // would carry both `date` and `dateTime` without the nulls.
+            body["start"] = EventBody.time(event.startDate, allDay: event.isAllDay, tz: event.timeZone)
+            body["end"] = EventBody.time(event.endDate, allDay: event.isAllDay, tz: event.timeZone)
             _ = try await GoogleCalendarAPI.patch(calendarID: cal.googleID, eventID: masterID, body: body, sendUpdates: updates, token: token)
             engine.setMasterRules(newRules, calendarKey: key, masterID: masterID)
         } else {
-            let truncated = RRule.truncated(master.recurrence ?? [], before: originalStart, allDay: master.start?.date != nil)
-            _ = try await GoogleCalendarAPI.patch(calendarID: cal.googleID, eventID: masterID, body: ["recurrence": truncated], sendUpdates: updates, token: token)
-            engine.setMasterRules(truncated, calendarKey: key, masterID: masterID)
+            // The new series first, then the old one is cut short: the other
+            // way round, a failure between the two lost every later occurrence.
             var body = EventBody.full(event, includeAttendees: true)
             body["recurrence"] = newRules
-            _ = try await GoogleCalendarAPI.insert(calendarID: cal.googleID, body: body, sendUpdates: updates, token: token)
+            let created = try await GoogleCalendarAPI.insert(calendarID: cal.googleID, body: body, sendUpdates: updates, token: token)
+            let truncated = RRule.truncated(master.recurrence ?? [], before: originalStart, allDay: master.start?.date != nil)
+            do {
+                _ = try await GoogleCalendarAPI.patch(calendarID: cal.googleID, eventID: masterID, body: ["recurrence": truncated], sendUpdates: updates, token: token)
+            } catch {
+                // Rejected: take the new series back so the old one isn't
+                // doubled. A dropped connection may have applied the cut, so
+                // then the new series stays: doubled is visible, lost is not.
+                if !error.isRetryableOffline {
+                    try? await GoogleCalendarAPI.delete(calendarID: cal.googleID, eventID: created.id, sendUpdates: "none", token: token)
+                }
+                throw error
+            }
+            engine.setMasterRules(truncated, calendarKey: key, masterID: masterID)
         }
         engine.removeInstances(of: masterID, calendarKey: key, from: originalStart)
         reload()
@@ -945,11 +1045,40 @@ final class CalendarStore: ObservableObject {
     private func pushDelete(_ event: CalEvent, calendar cal: CalCalendar, span: EditSpan, notify: Bool) async {
         let key = cal.calendarIdentifier
         if event.isLocal {
-            // Never reached the server — just cancel any queued insert.
-            engine.cancelPending(eventID: event.id, calendarKey: key)
-            return
+            _ = await inserting[event.id]?.value // an insert on its way: let it land
+            if landed[event.id] == nil {
+                // Never reached the server — just cancel any queued insert.
+                // One that is replaying this instant can't be cancelled: the
+                // delete queues behind it below.
+                engine.cancelPending(eventID: event.id, calendarKey: key)
+                guard engine.hasPending(eventID: event.id, calendarKey: key) else { return }
+            }
         }
         let updates = notify ? await sendUpdates(for: event, old: nil, verb: "Cancel") : "none"
+        if event.isLocal, let created = landed[event.id] {
+            // Its insert has landed (it was in flight, or replayed during
+            // the prompt above): delete the copy Google made, which used to
+            // come back.
+            event.id = created.id
+            engine.remove(id: created.id, calendarKey: created.calendarKey)
+            engine.removeInstances(of: created.id, calendarKey: created.calendarKey)
+            reload()
+        }
+        func queue() {
+            engine.enqueue(PendingOp(
+                kind: .delete, accountID: cal.accountID,
+                calendarKey: key, googleCalendarID: cal.googleID,
+                eventID: event.id, body: nil, sendUpdates: updates,
+                optimistic: nil, rollback: event.record()
+            ))
+        }
+        // An edit of it is still in the outbox: replayed after a direct
+        // delete it was rejected and the event restored.
+        if event.isLocal || span != .futureEvents, engine.hasPending(eventID: event.id, calendarKey: key) {
+            queue()
+            engine.syncAll()
+            return
+        }
         do {
             let token = try await accounts.validToken(for: cal.accountID)
             if span == .futureEvents, let masterID = event.recurringEventId {
@@ -975,12 +1104,7 @@ final class CalendarStore: ObservableObject {
                     engine.dropSyncToken(forKey: key)
                     toast = "Can't delete future events while offline"
                 } else {
-                    engine.enqueue(PendingOp(
-                        kind: .delete, accountID: cal.accountID,
-                        calendarKey: key, googleCalendarID: cal.googleID,
-                        eventID: event.id, body: nil, sendUpdates: updates,
-                        optimistic: nil, rollback: event.record()
-                    ))
+                    queue()
                     toast = "Offline — will delete when you're back online"
                     return
                 }

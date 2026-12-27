@@ -479,6 +479,16 @@ final class SyncEngine: ObservableObject {
                 fresh[op.eventID] = nil
             }
         }
+        // Listings return a series as its instances, never its master, so a
+        // master saved from this app (a new repeating event, or a repeat
+        // added to a single one) stayed cached beside them: drawn twice on
+        // its first day, and edited as "all events" without asking.
+        // (Only one that still carries rules: a series turned back into a
+        // single event keeps its id and must stay.)
+        for id in Set(fresh.values.compactMap(\.recurringEventId))
+        where fresh[id]?.recurringEventId == nil && !(fresh[id]?.recurrence ?? []).isEmpty {
+            fresh[id] = nil
+        }
         if (records[key] ?? [:]) != fresh {
             records[key] = fresh
             didChange()
@@ -573,6 +583,14 @@ final class SyncEngine: ObservableObject {
         scheduleSave()
     }
 
+    /// True while a write for this event is queued or replaying. A newer
+    /// write must queue behind it: sent directly it reached Google first
+    /// and the replay then overwrote it with the older edit (or inserted
+    /// the event a second time).
+    func hasPending(eventID: String, calendarKey: String) -> Bool {
+        pendingOps.contains { $0.calendarKey == calendarKey && $0.eventID == eventID }
+    }
+
     /// Drop a queued insert whose event was deleted before it ever synced.
     func cancelPending(eventID: String, calendarKey: String) {
         let before = pendingOps.count
@@ -650,6 +668,7 @@ final class SyncEngine: ObservableObject {
                     && pendingOps[i].calendarKey == op.calendarKey
                     && pendingOps[i].eventID == op.eventID {
                     pendingOps[i].eventID = record.id
+                    pendingOps[i].optimistic?.id = record.id // else a listing put the local copy back beside it
                     if pendingOps[i].kind == .insert { pendingOps[i].kind = .update }
                 }
                 onRemapID?(op.eventID, record.id)
