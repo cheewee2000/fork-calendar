@@ -171,10 +171,21 @@ final class SyncEngine: ObservableObject {
         if file.cacheRevision != SyncEngine.cacheRevision { dropAllTokens() }
         if let zone = file.timeZone, zone != TimeZone.current.identifier { dropAllTokens() }
         window = DateInterval(start: file.windowStart, end: file.windowEnd)
+        // The window only grows while the app runs, and it is saved: one
+        // fling through the year view kept a decade of repeats cached for
+        // good (a third of a 41 MB cache). At launch the far future is let
+        // go; it loads again when navigated to. Sync tokens stay valid — a
+        // later widening re-lists as usual. The half-year slack keeps an
+        // ordinary look ahead from being trimmed at every launch.
+        let horizon = SyncEngine.defaultWindow(around: Date()).end
+        if window.end > horizon.addingTimeInterval(180 * 86400), window.start < horizon {
+            window = DateInterval(start: window.start, end: horizon)
+            unsaved = true
+        }
         lastSync = file.lastSync
         pendingOps = file.pendingOps ?? []
         var dict: [String: [String: EventRecord]] = [:]
-        for r in file.events { dict[r.calendarKey, default: [:]][r.id] = r }
+        for r in file.events where r.start < window.end { dict[r.calendarKey, default: [:]][r.id] = r }
         records = dict
         // Drop anything belonging to accounts that no longer exist
         let known = Set(accounts.accounts.map(\.email))
