@@ -880,9 +880,15 @@ final class CalendarStore: ObservableObject {
                 if wantedMeet, record.hangoutLink != nil { toast = "Google Meet link added" }
             }
             reload()
-            // Recurring masters → instances come from the server
             landed[localID] = created.record(calendarKey: cal.calendarIdentifier)
-            if !(event.recurrence ?? []).isEmpty { await engine.resync(calendarKey: cal.calendarIdentifier) }
+            // Recurring masters → instances come from the server. Not
+            // awaited: a save chained behind this insert sat out the whole
+            // listing with its edit reverted on screen, then applied itself
+            // over anything done to the event in the meantime.
+            if !(event.recurrence ?? []).isEmpty {
+                let key = cal.calendarIdentifier
+                Task { await engine.resync(calendarKey: key) }
+            }
             return landed[localID]
         } catch {
             if error.isRetryableOffline {
@@ -1020,9 +1026,14 @@ final class CalendarStore: ObservableObject {
         } else {
             // The new series first, then the old one is cut short: the other
             // way round, a failure between the two lost every later occurrence.
-            var body = EventBody.full(event, includeAttendees: true)
+            // Guests who are to be told join it last, once the old series is
+            // cut: invited at the insert, they got an invitation to a series
+            // that was withdrawn without a word when the cut was rejected.
+            let guests = (event.attendees ?? []).map { $0.googleJSON() }
+            let inviteAfter = updates != "none" && !guests.isEmpty
+            var body = EventBody.full(event, includeAttendees: !inviteAfter)
             body["recurrence"] = newRules
-            let created = try await GoogleCalendarAPI.insert(calendarID: cal.googleID, body: body, sendUpdates: updates, token: token)
+            let created = try await GoogleCalendarAPI.insert(calendarID: cal.googleID, body: body, sendUpdates: inviteAfter ? "none" : updates, token: token)
             let truncated = RRule.truncated(master.recurrence ?? [], before: originalStart, allDay: master.start?.date != nil)
             do {
                 _ = try await GoogleCalendarAPI.patch(calendarID: cal.googleID, eventID: masterID, body: ["recurrence": truncated], sendUpdates: updates, token: token)
@@ -1036,6 +1047,13 @@ final class CalendarStore: ObservableObject {
                 throw error
             }
             engine.setMasterRules(truncated, calendarKey: key, masterID: masterID)
+            if inviteAfter {
+                do {
+                    _ = try await GoogleCalendarAPI.patch(calendarID: cal.googleID, eventID: created.id, body: ["attendees": guests], sendUpdates: updates, token: token)
+                } catch {
+                    toast = "Saved, but guests weren't added to the new series — \(error.localizedDescription)"
+                }
+            }
         }
         engine.removeInstances(of: masterID, calendarKey: key, from: originalStart)
         reload()
